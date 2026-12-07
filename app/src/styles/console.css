@@ -7,7 +7,7 @@
  * (src/phone/ui.tsx, BigBrainUI Mobile); only the shell's chrome is shared.
  *
  * The one rule kept from APP-6: the accent (ink-on-ink, no hue: a bright accent read as decoration)
- * marks the next action, the selected item and focus, nothing else. Waiting on the owner is amber, broken is red, prepared or informative is blue, done is green.
+ * marks the next action, the selected item and focus, nothing else. Waiting on the owner is amber, broken is red, prepared or informative is grey, done is green.
  *
  * APP-9 design rules, inherited by every screen: type scale 16 body, 14 secondary, 12 meta (never
  * smaller, no half sizes), 20 and 26 for titles. Three radii: 6 controls, 10 cards, 999 chips.
@@ -42,7 +42,7 @@
     --positive: #34d399;
     --warning: #fbbf24;
     --danger: #f87171;
-    --info: #60a5fa;
+    --info: #a1a1aa;
     --accent: #ffffff;
     --on-accent: #000000;
     --accent-text: #ffffff;
@@ -81,11 +81,11 @@
     --line: rgb(0 0 0 / 13%);
     --line-strong: rgb(0 0 0 / 45%);
     --focus: rgb(0 0 0 / 25%);
-    /* The components' accents (emerald, amber, red, blue), a shade deep enough for text on white. */
+    /* The components' accents (emerald, amber, red; info is a grey), a shade deep enough for text on white. */
     --positive: #047857;
     --warning: #b45309;
     --danger: #dc2626;
-    --info: #155dfc;
+    --info: #52525b;
     --accent: #000000;
     --on-accent: #ffffff;
     --accent-text: #000000;
@@ -169,11 +169,6 @@
   .hy-meta.hy-num,
   .hy-trace__time {
     font-family: var(--font-text);
-  }
-
-  .hy-title {
-    font-size: var(--jc-fs-body);
-    font-weight: 600;
   }
 
   /* ------------------------------------------------- Hyaline, improved */
@@ -420,6 +415,12 @@
     border: 0;
   }
 
+  .hy-cellrow__icon {
+    background: none;
+    border: 0;
+    box-shadow: none;
+  }
+
   .hy-list__icon svg {
     width: 18px;
     height: 18px;
@@ -632,8 +633,7 @@
     color: var(--accent-text);
   }
 
-  .hy-sidebar__count,
-  .jc-nav-count {
+  .hy-sidebar__count {
     margin-left: auto;
     min-width: 20px;
     height: 18px;
@@ -673,8 +673,7 @@
     position: relative;
   }
 
-  .jc-desk[data-rail="true"] .hy-sidebar__item .hy-sidebar__count,
-  .jc-desk[data-rail="true"] .hy-sidebar__item .jc-nav-count {
+  .jc-desk[data-rail="true"] .hy-sidebar__item .hy-sidebar__count {
     position: absolute;
     top: 1px;
     right: -2px;
@@ -760,7 +759,6 @@
     overscroll-behavior: contain;
   }
 
-
   .jc-pane {
     padding: 18px 20px 28px;
   }
@@ -838,7 +836,6 @@
   [data-layout="phone"]:has([data-composer] textarea:focus) .jc-clear-tabbar--chat {
     --jc-tabbar-clear: 12px;
   }
-
 
   .hy-tabbar__item {
     position: relative;
@@ -1023,8 +1020,6 @@
     align-items: center;
     gap: 7px;
   }
-
-
 
   .jc-search-btn {
     gap: 8px;
@@ -1632,23 +1627,17 @@
     font-weight: 500;
     color: var(--ink-muted);
     cursor: pointer;
+    position: relative;
   }
 
   .jc-seg > button svg {
+    position: relative;
     width: 14px;
     height: 14px;
   }
 
   .jc-seg > button:hover {
     color: var(--ink);
-  }
-
-  .jc-seg > button {
-    position: relative;
-  }
-
-  .jc-seg > button svg {
-    position: relative;
   }
 
   .jc-seg > button[aria-pressed="true"] {
@@ -1719,11 +1708,6 @@
   [data-composer] textarea:focus-visible,
   .jc-composer input:focus-visible {
     outline: none;
-  }
-
-  .jc-composer__label {
-    font: 600 12px/1.2 var(--font-text);
-    color: var(--ink-muted);
   }
 
   .jc-composer__bar {
@@ -2153,12 +2137,6 @@
     height: auto;
   }
 
-  .jc-map__ring {
-    fill: none;
-    stroke: var(--line);
-    stroke-dasharray: 2 5;
-  }
-
   .jc-map__edge {
     stroke: var(--line-strong);
     stroke-opacity: 0.35;
@@ -2517,6 +2495,55 @@
     color: var(--warning);
   }
 
+  [data-layout="phone"] .jc-net {
+    border-radius: var(--radius-kit-md);
+    border-color: var(--kit-border);
+    background: var(--kit-card);
+    padding: 16px;
+  }
+
+  [data-layout="phone"] .jc-net h2 {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--kit-fg);
+  }
+
+  [data-layout="phone"] .jc-net__map {
+    border-radius: var(--radius-kit-sm);
+    border-color: var(--kit-border);
+    background: var(--kit-muted);
+  }
+
+  [data-layout="phone"] .jc-net__node svg {
+    border-radius: 999px;
+    border-color: var(--kit-border);
+    background: var(--kit-card);
+    color: var(--kit-fg);
+  }
+
+  [data-layout="phone"] .jc-net__node[data-on="true"] svg {
+    color: var(--kit-success);
+  }
+
+  [data-layout="phone"] .jc-net__wifi {
+    border-color: var(--kit-border);
+    background: var(--kit-card);
+    color: var(--kit-muted-fg);
+  }
+
+  [data-layout="phone"] .jc-net__facts li {
+    color: var(--kit-fg);
+  }
+
+  [data-layout="phone"] .jc-net__facts svg {
+    color: var(--kit-muted-fg);
+  }
+
+  [data-layout="phone"] .jc-net__note {
+    border-color: var(--kit-border);
+    color: var(--kit-muted-fg);
+  }
+
   /* A 390px phone leaves the link about 140px: the nodes narrow so the network's name fits on it. */
   @media (max-width: 479.98px) {
     .jc-net__map {
@@ -2820,100 +2847,6 @@
     margin-left: -4px;
   }
 
-  .jc-cells {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .jc-cells__title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 4px;
-    font: 600 14px/1.3 var(--font-text);
-    color: var(--ink-muted);
-  }
-
-  .jc-cells .hy-cells {
-    padding: 0;
-  }
-
-  .jc-cells .hy-cellrow:last-child,
-  .jc-cells .hy-list__row:last-child {
-    border-bottom: 0;
-  }
-
-  .jc-cells .hy-cellrow[data-tone="danger"] .jc-cell-icon {
-    color: var(--danger);
-  }
-
-  .jc-cells .hy-cellrow[data-tone="warning"] .jc-cell-icon {
-    color: var(--warning);
-  }
-
-  .jc-cell-count {
-    flex: none;
-    min-width: 28px;
-    font: 600 18px/1 var(--font-text);
-    text-align: right;
-    color: var(--ink);
-  }
-
-  .hy-cellrow[data-tone="danger"] .jc-cell-count {
-    color: var(--danger);
-  }
-
-  .jc-cell-more {
-    justify-content: center;
-    min-height: 48px;
-    font-size: 14px;
-    color: var(--accent-text);
-  }
-
-  /* Coming up: a time that hangs in its own column, the thing beside it (a schedule, not a feed). */
-  .jc-agenda {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-height: 52px;
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .jc-agenda:last-child {
-    border-bottom: 0;
-  }
-
-  /* The times are one column a glance runs down. */
-  .jc-agenda__time {
-    flex: none;
-    width: 44px;
-    font: 600 14px/1.3 var(--font-text);
-    color: var(--ink);
-  }
-
-  .jc-agenda[data-kind="approval"] .jc-agenda__time {
-    color: var(--warning);
-  }
-
-  .jc-agenda__what {
-    display: block;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    font-size: 14px;
-    font-weight: 500;
-    color: var(--ink);
-  }
-
-  .jc-closing {
-    padding: 4px 0 8px;
-    text-align: center;
-    font-size: 14px;
-    color: var(--ink-muted);
-  }
-
   /* The phone's focus card is the screen's largest object (Hyaline MobileHome "the one thing"). */
   [data-layout="phone"] [data-testid="focus-card"] {
     padding: 18px;
@@ -2963,359 +2896,6 @@
     }
   }
 
-  /* ------------------------------------------------- phone: More (KokonutUI account card) */
-  .jc-profile {
-    display: flex;
-    flex-direction: column;
-    border-radius: 0;
-    background: var(--jc-cell, var(--surface-raised));
-    border: 1px solid var(--line);
-    color: var(--ink);
-    text-decoration: none;
-  }
-
-  .jc-profile:active {
-    background: color-mix(in srgb, var(--jc-cell, var(--surface-raised)) 88%, var(--ink));
-  }
-
-  .jc-profile__top {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 16px;
-  }
-
-  .jc-profile__avatar {
-    position: relative;
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 40px;
-    height: 40px;
-    border-radius: 50%;
-    background: var(--glass-control);
-    border: 1px solid var(--line);
-    font: 600 18px/1 var(--font-text);
-    color: var(--ink);
-  }
-
-  .jc-profile__dot {
-    position: absolute;
-    right: -2px;
-    bottom: -2px;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    background: var(--warning);
-    box-shadow: 0 0 0 3px var(--jc-cell, var(--surface-raised));
-  }
-
-  .jc-profile__dot[data-tone="positive"] {
-    background: var(--positive);
-  }
-
-  .jc-profile__name {
-    display: block;
-    font: 600 16px/1.3 var(--font-text);
-  }
-
-  .jc-profile__state {
-    display: block;
-    margin-top: 2px;
-    font-size: 14px;
-    color: var(--ink-muted);
-  }
-
-  .jc-profile__foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    min-height: 40px;
-    padding: 0 12px 0 16px;
-    border-top: 1px solid var(--line);
-    font-size: 14px;
-    color: var(--ink-muted);
-  }
-
-  .jc-profile__go {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 2px;
-    font-weight: 500;
-    color: var(--ink);
-  }
-
-  /* ------------------------------------------------- phone: Tasks */
-  .jc-task {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .jc-task .jc-facts {
-    flex-wrap: nowrap;
-    overflow: hidden;
-    white-space: nowrap;
-  }
-
-  .jc-task .hy-badge {
-    flex: none;
-    margin-top: 2px;
-  }
-
-  .jc-task__chev {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    color: var(--ink-muted);
-  }
-
-  .jc-fold > summary {
-    display: flex;
-    min-height: 44px;
-    align-items: center;
-    cursor: pointer;
-    text-decoration: underline;
-  }
-
-  /* ------------------------------------------------- phone: Today, KokonutUI patterns */
-  .jc-cells__head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .jc-cells__action {
-    min-height: 44px;
-    padding: 0 4px;
-    border: 0;
-    background: none;
-    font: 500 14px/1 var(--font-text);
-    color: var(--ink-muted);
-    cursor: pointer;
-  }
-
-  .jc-cells__action:hover {
-    color: var(--ink);
-  }
-
-  /* The notification stack: stacked, every card shares one grid cell and the springs offset them. */
-  .jc-stack {
-    display: grid;
-    gap: 8px;
-  }
-
-  .jc-stack[data-stacked] {
-    cursor: pointer;
-  }
-
-  .jc-stack[data-stacked] > .jc-stack__card {
-    grid-area: 1 / 1;
-  }
-
-  .jc-stack__card {
-    position: relative;
-    transform-origin: top center;
-    border-radius: 0;
-    background: var(--jc-cell, var(--surface-raised));
-    border: 1px solid var(--line);
-    box-shadow: 0 1px 0 rgb(255 255 255 / 4%) inset;
-    overflow: hidden;
-  }
-
-  .jc-stack[data-stacked] > .jc-stack__card {
-    box-shadow:
-      0 1px 0 rgb(255 255 255 / 4%) inset,
-      0 8px 20px -12px rgb(0 0 0 / 60%);
-  }
-
-  .jc-stack__card > .hy-list__row {
-    border-bottom: 0;
-  }
-
-  /* The schedule tray: an outer frame one step off the field, a strip, then the card. */
-  .jc-tray {
-    border-radius: 0;
-    background: var(--jc-cell, var(--surface-raised));
-    border: 1px solid var(--line);
-    overflow: hidden;
-  }
-
-  .jc-tray__strip {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: 40px;
-    padding: 0 16px;
-    border-bottom: 1px solid var(--line);
-    font-size: 12px;
-    color: var(--ink-muted);
-  }
-
-  .jc-tray__strip h2 {
-    font: 600 14px/1 var(--font-text);
-    color: var(--ink);
-  }
-
-  .jc-tray__card {
-    background: none;
-  }
-
-  .jc-chip {
-    flex: none;
-    padding: 4px 8px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    font: 500 12px/1 var(--font-text);
-    color: var(--ink);
-  }
-
-  /* Metric cards: two to a row, the number large and the label under it. */
-  .jc-metrics {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-  }
-
-  .jc-metric {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 12px;
-    border-radius: 0;
-    background: var(--jc-cell, var(--surface-raised));
-    border: 1px solid var(--line);
-    color: var(--ink);
-    text-decoration: none;
-  }
-
-  .jc-metric:active {
-    background: color-mix(in srgb, var(--jc-cell, var(--surface-raised)) 88%, var(--ink));
-  }
-
-  .jc-metric__top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    color: var(--ink-muted);
-  }
-
-  .jc-metric__top > svg:first-child {
-    width: 16px;
-    height: 16px;
-  }
-
-  .jc-metric[data-tone="danger"] .jc-metric__top > svg:first-child {
-    color: var(--danger);
-  }
-
-  .jc-metric[data-tone="warning"] .jc-metric__top > svg:first-child {
-    color: var(--warning);
-  }
-
-  .jc-metric__n {
-    margin-top: 4px;
-    font: 600 20px/1.2 var(--font-text);
-    letter-spacing: -0.01em;
-  }
-
-  .jc-metric__label {
-    font-size: 14px;
-    color: var(--ink-muted);
-  }
-
-  /* ------------------------------------------------- phone: boarding pass (KokonutUI) */
-  .jc-pass {
-    --stub: 44px;
-    display: flex;
-    flex-direction: column;
-    border-radius: 0;
-    background: var(--surface-overlay);
-    border: 1px solid var(--line);
-    /* Two notches where the stub tears off. */
-    -webkit-mask:
-      radial-gradient(circle 9px at 0 calc(100% - var(--stub)), transparent 98%, #000) left / 51% 100% no-repeat,
-      radial-gradient(circle 9px at 100% calc(100% - var(--stub)), transparent 98%, #000) right / 51% 100% no-repeat;
-    mask:
-      radial-gradient(circle 9px at 0 calc(100% - var(--stub)), transparent 98%, #000) left / 51% 100% no-repeat,
-      radial-gradient(circle 9px at 100% calc(100% - var(--stub)), transparent 98%, #000) right / 51% 100% no-repeat;
-  }
-
-  .jc-pass__main {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 12px 16px;
-  }
-
-  .jc-pass__head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font: 500 14px/1.3 var(--font-text);
-    color: var(--ink);
-  }
-
-  .jc-pass__plane {
-    display: grid;
-    place-items: center;
-    width: 24px;
-    height: 24px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--ink);
-    color: var(--canvas);
-  }
-
-  .jc-pass__plane svg {
-    width: 13px;
-    height: 13px;
-    transform: rotate(45deg);
-  }
-
-  .jc-pass__route {
-    display: flex;
-    align-items: flex-end;
-    gap: 10px;
-  }
-
-  .jc-pass__code {
-    font: 600 24px/1.1 var(--font-text);
-    letter-spacing: -0.02em;
-    color: var(--ink);
-  }
-
-  .jc-pass__line {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 28px;
-    color: var(--ink-muted);
-  }
-
-  .jc-pass__dash {
-    flex: 1;
-    border-top: 1px dashed var(--line-strong);
-    opacity: 0.6;
-  }
-
-  .jc-pass__mid {
-    width: 14px;
-    height: 14px;
-    transform: rotate(45deg);
-  }
-
-  .jc-pass__time {
-    margin-top: 4px;
-    font: 600 14px/1.3 var(--font-text);
-    color: var(--ink);
-  }
-
   /* On a phone the next step spans the card: what John prepared needs the width, not an indent. */
   [data-layout="phone"] .jc-next > svg {
     display: none;
@@ -3328,41 +2908,6 @@
 
   [data-layout="phone"] .jc-next > * {
     grid-column: 1 / -1;
-  }
-
-  .jc-pass__stub {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    height: var(--stub);
-    padding: 0 16px;
-    border-top: 2px dashed var(--line);
-  }
-
-  .jc-pass__price {
-    font: 600 16px/1 var(--font-text);
-    color: var(--ink);
-  }
-
-  /* ------------------------------------------------- phone: Memory rows (KokonutUI AI memory) */
-  .jc-memrow {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: flex-start;
-    gap: 4px;
-  }
-
-  .jc-memrow__why {
-    flex: none;
-    width: 44px;
-    height: 44px;
-    margin: -8px -8px -8px 0;
-    color: var(--ink-muted);
-  }
-
-  .jc-memrow__why svg {
-    transition: transform 180ms var(--ease-out);
   }
 
   /* ------------------------------------------------- phone: density */
@@ -3384,11 +2929,6 @@
   [data-layout="phone"] .hy-cellrow__icon svg {
     width: 16px;
     height: 16px;
-  }
-
-  [data-layout="phone"] .jc-metrics,
-  [data-layout="phone"] .jc-cells {
-    gap: 8px;
   }
 
   [data-layout="phone"] .hy-banner {

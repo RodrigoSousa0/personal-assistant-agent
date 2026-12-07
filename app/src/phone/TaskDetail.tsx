@@ -6,7 +6,7 @@ import { Waiting } from "@/components/Waiting"
 import { Text } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { formatDay, formatDuration, formatInstant, formatMoney, formatTime } from "@/lib/format"
+import { formatDay, formatDuration, formatInstant, formatMoney, formatTime, valueText } from "@/lib/format"
 import { stateLabel } from "@/lib/labels"
 import { phaseKeys } from "@/lib/phases"
 import { fingerprint, reminderKeys } from "@/lib/proof"
@@ -164,9 +164,12 @@ function Steps({ detail }: { detail: Detail }) {
                           <span>
                             {reasonKeys[e.reason] ? t(reasonKeys[e.reason]!) : e.reason.replaceAll("_", " ")} · {stateLabel(t, e.state)}
                           </span>
-                          <time className="shrink-0 tabular-nums" dateTime={e.at}>
-                            {formatInstant(e.at, zone, language)}
-                          </time>
+                          {/* The step's heading already carries this time; repeat it only when it differs. */}
+                          {at && formatInstant(at, zone, language) === formatInstant(e.at, zone, language) ? null : (
+                            <time className="shrink-0 tabular-nums" dateTime={e.at}>
+                              {formatInstant(e.at, zone, language)}
+                            </time>
+                          )}
                         </li>
                       ) : null,
                     )}
@@ -233,7 +236,7 @@ function Steps({ detail }: { detail: Detail }) {
 
 /** One task on a phone: the task as the title, then what to do next, the buttons, and its story. */
 export function PhoneTaskBody({ detail, awaiting }: { detail: Detail; awaiting: string | null | undefined }) {
-  const { t } = useI18n()
+  const { t, language, zone } = useI18n()
   const { lan } = useApp()
   const { why } = detail
   const open = why.state !== "closed" && why.state !== "cancelled"
@@ -246,7 +249,7 @@ export function PhoneTaskBody({ detail, awaiting }: { detail: Detail; awaiting: 
           <Text value={why.title} />
         </h1>
         <p className={`text-[14px] ${muted}`}>
-          {[why.due, stateLabel(t, why.state)].filter(Boolean).join(" · ")}
+          {[why.due ? valueText(why.due, zone, language) : null, stateLabel(t, why.state)].filter(Boolean).join(" · ")}
         </p>
         {closes ? (
           <p className={`text-[14px] ${muted}`} data-testid="closes-when">

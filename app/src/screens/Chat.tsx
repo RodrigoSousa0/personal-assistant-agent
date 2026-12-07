@@ -96,9 +96,9 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
         </span>
         <div className="hy-stack min-w-0 gap-1">
           {/* BigBrainUI's AI text loading (KokonutUI, unchanged): one phrase with a letter wave, since
-              the activity line under it already says what John is doing. A status takes its name
-              from aria-label only, so the label sits on this wrapper. */}
-          <span role="status" aria-label={t("typing")} className="flex min-h-7 items-center">
+              the activity line under it already says what John is doing. Its own <output> is the
+              one live region: this wrapper names the state but is not live, so it is read once. */}
+          <span role="status" aria-label={t("typing")} aria-live="off" className="flex min-h-7 items-center">
             <AITextLoading
               texts={[t("typing")]}
               label={t("typing")}
@@ -352,7 +352,7 @@ export function ChatScreen() {
             <>
               {more ? (
                 <div className="flex justify-center">
-                  <button type="button" className={phone ? `h-9 rounded-full bg-kit-muted px-3.5 text-[14px] font-medium transition-colors active:bg-kit-border disabled:opacity-40 ${kit.strong}` : "hy-btn hy-btn--sm min-h-12 md:min-h-8"} disabled={loadingEarlier} onClick={() => void showEarlier()}>
+                  <button type="button" className={phone ? `h-11 rounded-full bg-kit-muted px-4 text-[14px] font-medium transition-colors active:bg-kit-border disabled:opacity-40 ${kit.strong}` : "hy-btn hy-btn--sm min-h-12 md:min-h-8"} disabled={loadingEarlier} onClick={() => void showEarlier()}>
                     {t("showEarlier")}
                   </button>
                 </div>
@@ -418,7 +418,7 @@ export function ChatScreen() {
               <button
                 key={key}
                 type="button"
-                className={phone ? `h-9 shrink-0 rounded-full border border-kit-border bg-kit-card px-3.5 text-[14px] whitespace-nowrap transition-colors active:bg-kit-muted disabled:opacity-40 ${kit.strong}` : "shrink-0"}
+                className={phone ? `h-11 shrink-0 rounded-full border border-kit-border bg-kit-card px-3.5 text-[14px] whitespace-nowrap transition-colors active:bg-kit-muted disabled:opacity-40 ${kit.strong}` : "shrink-0"}
                 disabled={!on || chat.sending}
                 aria-describedby={on ? undefined : note}
                 onClick={() => {
@@ -431,7 +431,7 @@ export function ChatScreen() {
             ))}
           </div>
           <form
-            className={phone ? `${kit.card} flex items-end gap-1 rounded-3xl p-1.5` : "jc-composer"}
+            className={phone ? `${kit.card} flex items-end gap-1 rounded-kit-xl p-1.5 transition-colors focus-within:border-kit-ring` : "jc-composer"}
             data-composer=""
             onSubmit={(event) => void submit(event)}
           >
@@ -446,7 +446,7 @@ export function ChatScreen() {
               value={text}
               disabled={!on}
               aria-describedby={on ? undefined : note}
-              className={phone ? `min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-[16px] outline-none placeholder:text-kit-muted-fg ${kit.strong}` : "min-h-11 md:min-h-12"}
+              className={phone ? `min-h-11 flex-1 resize-none bg-transparent px-2 py-2.5 text-[16px] outline-none placeholder:text-kit-muted-fg ${kit.strong}` : "min-h-11 md:min-h-12"}
               autoComplete="off"
               onChange={(event) => {
                 setText(event.target.value)
@@ -460,7 +460,7 @@ export function ChatScreen() {
               <Tip label={t("send")} shortcut="Enter" align="end" side="top">
                 <button
                   type="submit"
-                  className={phone ? "grid size-9 shrink-0 place-items-center rounded-full bg-kit-primary text-kit-primary-fg transition-transform active:scale-95 disabled:opacity-30 [&>svg]:size-4" : "hy-btn hy-btn--primary jc-send"}
+                  className={phone ? "grid size-11 shrink-0 place-items-center rounded-full bg-kit-primary text-kit-primary-fg transition-transform active:scale-95 disabled:opacity-30 [&>svg]:size-4" : "hy-btn hy-btn--primary jc-send"}
                   disabled={!on || chat.sending || text.trim() === ""}
                   aria-describedby={on ? undefined : note}
                   aria-label={t("send")}

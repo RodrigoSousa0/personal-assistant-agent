@@ -1,4 +1,4 @@
-import { Brain, ChevronDown, ChevronRight, Ellipsis, GanttChart, List, MessageCircle, Network, Search } from "lucide-react"
+import { Brain, ChevronRight, Ellipsis, GanttChart, List, MessageCircle, Network, Search } from "lucide-react"
 import { AnimatePresence, motion } from "motion/react"
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
 import type { Memory, MemoryDigest, MemoryFact, MemoryNote, MemorySource } from "@/api/types"
@@ -40,6 +40,7 @@ function shortNote(text: string, max: number): string {
  */
 function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel: () => void; disabled: boolean }) {
   const { t } = useI18n()
+  const phone = useLayout() === "phone"
   const cancel = useRef<HTMLButtonElement>(null)
   useEffect(() => cancel.current?.focus(), [])
   // The question names the note, cut short so a long one does not bury the buttons.
@@ -51,6 +52,21 @@ function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel:
       props.onCancel()
     }
   }
+  if (phone)
+    return (
+      <div className={`${card} flex w-full flex-col gap-3 p-4`} role="group" aria-label={ask} onKeyDown={onKey}>
+        <p className={`text-[16px] font-semibold ${strong}`}>{ask}</p>
+        <p className={`text-[14px] ${muted}`}>{t("forgetBody")}</p>
+        <div className="flex gap-2">
+          <button type="button" className={`${btn.danger} flex-1`} disabled={props.disabled} onClick={props.onForget}>
+            {t("forgetNote")}
+          </button>
+          <button ref={cancel} type="button" className={`${btn.secondary} flex-1`} onClick={props.onCancel}>
+            {t("cancel")}
+          </button>
+        </div>
+      </div>
+    )
   return (
     <div
       className="hy-stack w-full gap-2 rounded-lg border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--danger)_6%,var(--surface))] p-3"
@@ -412,13 +428,25 @@ function ItemRow({ item }: { item: Item }) {
     // KokonutUI AI memory: a dense row, title and one meta line; where it came from opens in place
     // from the row's own button instead of taking a third line on every row.
     return (
-      <li className="flex items-start gap-1 py-2.5 pr-1.5 pl-3.5" data-testid={item.kind}>
+      <li className="flex items-start gap-1 py-2.5 pr-1.5 pl-4" data-testid={item.kind}>
         <div className="min-w-0 flex-1 py-0.5">
-          <p className={`text-[16px] font-medium leading-snug ${strong}`}>
-            <Text value={itemTitle(item, t, day)} />
-          </p>
-          <div className="mt-0.5">
-            <ItemMeta item={item} />
+          {/* The title and meta are the expander: one tap target instead of a chevron beside the ⋯
+              menu. The button lies over them only, so the opened sources stay selectable below. */}
+          <div className="relative">
+            <p className={`text-[16px] font-medium leading-snug ${strong}`}>
+              <Text value={itemTitle(item, t, day)} />
+            </p>
+            <div className="mt-0.5">
+              <ItemMeta item={item} />
+            </div>
+            <button
+              type="button"
+              className="absolute -inset-x-2 -inset-y-1.5 rounded-kit-sm outline-none transition-colors active:bg-kit-fg/5 focus-visible:ring-2 focus-visible:ring-kit-ring"
+              aria-expanded={open}
+              aria-controls={panel}
+              aria-label={t("whereFrom")}
+              onClick={() => setOpen(!open)}
+            />
           </div>
           <AnimatePresence initial={false}>
             {open ? (
@@ -436,16 +464,6 @@ function ItemRow({ item }: { item: Item }) {
           </AnimatePresence>
         </div>
         {item.kind === "note" ? <NoteActions note={item.note} /> : null}
-        <button
-          type="button"
-          className={`grid size-11 shrink-0 place-items-center rounded-full ${muted} hover:bg-kit-muted`}
-          aria-expanded={open}
-          aria-controls={panel}
-          aria-label={t("whereFrom")}
-          onClick={() => setOpen(!open)}
-        >
-          <ChevronDown aria-hidden="true" className={`size-4 transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
-        </button>
       </li>
     )
   return (

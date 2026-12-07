@@ -1,3 +1,4 @@
+import { Switch as KitSwitch } from "@/phone/ui"
 import { CircleAlert, Laptop, Monitor, RefreshCw, Send, TriangleAlert, X, type LucideIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { useEffect, useId, useRef, useState, type ReactNode } from "react"
@@ -130,6 +131,7 @@ export function SegmentedControl<V extends string>(props: {
 
 /** Hyaline's switch with a 44px hit area. Read-only switches say why under their label. */
 export function Switch(props: { id?: string; checked: boolean; labelledBy: string; describedBy?: string; disabled?: boolean; onChange?: (next: boolean) => void }) {
+  if (useLayout() === "phone") return <KitSwitch {...props} onChange={(next) => props.onChange?.(next)} />
   return (
     <button
       id={props.id}
@@ -199,13 +201,31 @@ export function InterfaceBadge({ iface, label }: { iface: Interface; label?: str
 /** A budget meter: used of the cap, as a bar and as numbers (the numbers carry it, not the colour). */
 export function Meter(props: { name: string; used: number; cap: number; unit?: string }) {
   const { t } = useI18n()
+  const phone = useLayout() === "phone"
   const cap = Math.max(props.cap, 0)
   const fraction = cap === 0 ? 0 : Math.min(1, Math.max(0, props.used / cap))
   const level = fraction >= 1 ? "full" : fraction >= 0.75 ? "high" : "ok"
   const used = `${props.used}${props.unit ?? ""}`
   const capText = `${props.cap}${props.unit ?? ""}`
+  const label = t("meterLabel", { name: props.name, used, cap: capText })
+  if (phone)
+    // The kit's meter: the name and the numbers on one line over a hairline track; a full budget
+    // turns the fill to the warning colour, the numbers still say it.
+    return (
+      <div className="flex flex-col gap-1.5" role="meter" aria-valuemin={0} aria-valuemax={cap} aria-valuenow={Math.min(props.used, cap)} aria-label={label}>
+        <span className="flex justify-between text-[14px] text-kit-muted-fg" aria-hidden="true">
+          <span>{props.name}</span>
+          <span className="tabular-nums">
+            {used}/{capText}
+          </span>
+        </span>
+        <span className="h-1 overflow-hidden rounded-full bg-kit-muted" aria-hidden="true">
+          <span className={`block h-full rounded-full ${level === "full" ? "bg-kit-warning" : "bg-kit-fg"}`} style={{ width: `${Math.round(fraction * 100)}%` }} />
+        </span>
+      </div>
+    )
   return (
-    <div className="jc-meter" data-level={level} role="meter" aria-valuemin={0} aria-valuemax={cap} aria-valuenow={Math.min(props.used, cap)} aria-label={t("meterLabel", { name: props.name, used, cap: capText })}>
+    <div className="jc-meter" data-level={level} role="meter" aria-valuemin={0} aria-valuemax={cap} aria-valuenow={Math.min(props.used, cap)} aria-label={label}>
       <span>{props.name}</span>
       <span className="jc-meter__track" aria-hidden="true">
         <span className="jc-meter__fill block" style={{ width: `${Math.round(fraction * 100)}%` }} />

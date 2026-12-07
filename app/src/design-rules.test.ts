@@ -23,9 +23,9 @@ describe("design rules", () => {
     expect(sizes.filter((n) => n < 12 || !Number.isInteger(n))).toEqual([])
   })
 
-  test("corners are 6 (controls), 10 (cards) or 999 (chips)", () => {
+  test("corners are 6 (controls), 10 (cards) or 999 (chips), or the phone kit's own radius tokens", () => {
     const radii = [...CSS.matchAll(/border-radius:\s*([^;]+);/g)].flatMap((m) => (m[1] ?? "").trim().split(/\s+/))
-    const allowed = new Set(["0", "6px", "10px", "999px", "50%", "inherit", "1px", "2px", "3px"])
+    const allowed = new Set(["0", "6px", "10px", "999px", "50%", "inherit", "1px", "2px", "3px", "var(--radius-kit-sm)", "var(--radius-kit-md)"])
     expect(radii.filter((r) => !allowed.has(r))).toEqual([])
   })
 

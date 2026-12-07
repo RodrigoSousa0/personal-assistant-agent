@@ -8,7 +8,7 @@ import { HeldCard, ReplyText, ToolForm, useToolBtn, useToolLine } from "./tools/
 
 const deskChip = "hy-chip min-h-12 md:min-h-8"
 // The kit's chip, filled so the menu reads apart from the outlined suggestions under it.
-const phoneChip = "h-9 shrink-0 rounded-full bg-kit-muted px-3.5 text-[14px] font-medium text-kit-fg whitespace-nowrap transition-colors active:bg-kit-border aria-pressed:bg-kit-primary aria-pressed:text-kit-primary-fg disabled:opacity-40"
+const phoneChip = "h-11 shrink-0 rounded-full bg-kit-muted px-3.5 text-[14px] font-medium text-kit-fg whitespace-nowrap transition-colors active:bg-kit-border aria-pressed:bg-kit-primary aria-pressed:text-kit-primary-fg disabled:opacity-40"
 
 /**
  * The chat's own controls (APP-7a): Stop while John is answering, and a small menu with New
@@ -20,27 +20,17 @@ export function ChatControls({ answering, open, onClose, menu }: { answering: bo
   const btn = useToolBtn()
   const { t } = useI18n()
   const line = useToolLine()
-  const [correcting, setCorrecting] = useState(false)
   const chat = useChat()
   const chipClass = useLayout() === "phone" ? phoneChip : deskChip
   if (line.lan || line.waiting) return null
   // Nothing to draw: the toggle lives in the composer, so an idle chat has no empty row here.
   if (!answering && !open) return null
-  const close = () => {
-    onClose()
-    setCorrecting(false)
-  }
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Escape" || !open) return
     event.stopPropagation()
-    close()
+    onClose()
     document.getElementById(`${menu}-toggle`)?.focus()
   }
-  const direct = (label: string, text: string) => (
-    <button type="button" className={chipClass} disabled={line.off} onClick={() => void line.send(text)}>
-      {label}
-    </button>
-  )
   return (
     <div className="hy-stack gap-2" onKeyDown={onKey}>
       {answering ? (
@@ -50,39 +40,48 @@ export function ChatControls({ answering, open, onClose, menu }: { answering: bo
           </button>
         </div>
       ) : null}
-      {open ? (
-        <div id={menu} className="hy-stack gap-2" role="group" aria-label={t("chOptions")}>
-          <div className="hy-row gap-2">
-            <button
-              type="button"
-              className={chipClass}
-              disabled={line.off}
-              onClick={() =>
-                void line.send(toolLine.newChat()).then((answer) => {
-                  if (answer?.kind === "command" && answer.executed) chat.startNew()
-                })
-              }
-            >
-              {t("chNew")}
-            </button>
-            <button type="button" className={chipClass} aria-pressed={correcting} onClick={() => setCorrecting(!correcting)}>
-              {t("chCorrect")}
-            </button>
-            {direct(t("chHelp"), toolLine.help())}
-          </div>
-          {correcting ? (
-            <ToolForm
-              legend={t("chCorrect")}
-              fields={[{ label: t("chCorrectField") }]}
-              disabled={line.off}
-              send={(text) => void line.send(text)}
-              buttons={[{ label: t("chCorrectSend"), build: ([v = ""]) => toolLine.correct(v) }]}
-            />
-          ) : null}
-          <ReplyText text={line.reply} />
-          <HeldCard id={line.heldId} />
-        </div>
+      {open ? <Menu id={menu} line={line} chipClass={chipClass} onNew={chat.startNew} /> : null}
+    </div>
+  )
+}
+
+/** The open menu. Its own component, so a half-typed correction goes when the menu closes, however it closed. */
+function Menu({ id, line, chipClass, onNew }: { id: string; line: ReturnType<typeof useToolLine>; chipClass: string; onNew: () => void }) {
+  const { t } = useI18n()
+  const [correcting, setCorrecting] = useState(false)
+  return (
+    <div id={id} className="hy-stack gap-2" role="group" aria-label={t("chOptions")}>
+      <div className="hy-row gap-2">
+        <button
+          type="button"
+          className={chipClass}
+          disabled={line.off}
+          onClick={() =>
+            void line.send(toolLine.newChat()).then((answer) => {
+              if (answer?.kind === "command" && answer.executed) onNew()
+            })
+          }
+        >
+          {t("chNew")}
+        </button>
+        <button type="button" className={chipClass} aria-pressed={correcting} onClick={() => setCorrecting(!correcting)}>
+          {t("chCorrect")}
+        </button>
+        <button type="button" className={chipClass} disabled={line.off} onClick={() => void line.send(toolLine.help())}>
+          {t("chHelp")}
+        </button>
+      </div>
+      {correcting ? (
+        <ToolForm
+          legend={t("chCorrect")}
+          fields={[{ label: t("chCorrectField") }]}
+          disabled={line.off}
+          send={(text) => void line.send(text)}
+          buttons={[{ label: t("chCorrectSend"), build: ([v = ""]) => toolLine.correct(v) }]}
+        />
       ) : null}
+      <ReplyText text={line.reply} />
+      <HeldCard id={line.heldId} />
     </div>
   )
 }
@@ -100,13 +99,19 @@ export function ChatOptionsToggle({ open, onToggle, menu }: { open: boolean; onT
       id={`${menu}-toggle`}
       className={
         phone
-          ? "grid size-9 shrink-0 place-items-center rounded-full text-kit-muted-fg transition-colors active:bg-kit-muted aria-expanded:bg-kit-muted aria-expanded:text-kit-fg [&>svg]:size-5"
+          ? "grid size-11 shrink-0 place-items-center rounded-full text-kit-muted-fg transition-colors active:bg-kit-muted aria-expanded:bg-kit-muted aria-expanded:text-kit-fg [&>svg]:size-5"
           : "hy-btn hy-btn--ghost hy-btn--icon jc-composer__more"
       }
       aria-label={t("chOptions")}
       aria-expanded={open}
       aria-controls={menu}
       onClick={onToggle}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && open) {
+          event.stopPropagation()
+          onToggle()
+        }
+      }}
     >
       <MoreHorizontal aria-hidden="true" />
     </button>

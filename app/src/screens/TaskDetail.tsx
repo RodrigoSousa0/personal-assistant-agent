@@ -8,7 +8,7 @@ import { Waiting } from "@/components/Waiting"
 import { Badge, DataView, Details, FollowThrough, Text } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { formatDay, formatDuration, formatInstant, formatMoney, formatTime } from "@/lib/format"
+import { formatDay, formatDuration, formatInstant, formatMoney, formatTime, valueText } from "@/lib/format"
 import { stateLabel } from "@/lib/labels"
 import { phaseKeys, phasesOn } from "@/lib/phases"
 import { fingerprint, reminderKeys, taskStory, type StoryEntry } from "@/lib/proof"
@@ -296,7 +296,7 @@ function Story({ detail }: { detail: Detail }) {
 }
 
 function Body({ detail }: { detail: Detail }) {
-  const { t } = useI18n()
+  const { t, language, zone } = useI18n()
   const { why } = detail
   const { lan } = useApp()
   const open = why.state !== "closed" && why.state !== "cancelled"
@@ -313,7 +313,7 @@ function Body({ detail }: { detail: Detail }) {
         <h1 className="john-detail-title">
           <Text value={why.title} />
         </h1>
-        {why.due ? <p className="hy-secondary hy-num">{why.due}</p> : null}
+        {why.due ? <p className="hy-secondary hy-num">{valueText(why.due, zone, language)}</p> : null}
         {awaiting && closesKeys[awaiting] ? (
           <p className="hy-secondary text-ink-muted" data-testid="closes-when">
             {t(closesKeys[awaiting])}

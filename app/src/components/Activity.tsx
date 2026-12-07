@@ -5,7 +5,9 @@ import { formatInstant } from "@/lib/format"
 import { useApp } from "@/lib/app-context"
 import { runsToday, whereRan } from "@/lib/proof"
 import { useNow } from "@/lib/useNow"
+import { useLayout } from "@/lib/layout"
 import { hrefFor } from "@/lib/route"
+import { muted, strong, Tag, Tile } from "@/phone/ui"
 import { Badge, Meter } from "./ui"
 
 const roleKeys: Record<string, Key> = {
@@ -48,6 +50,7 @@ function outcomeTone(outcome: string | null): "positive" | "warning" | "danger" 
 function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
   const { t, language, zone } = useI18n()
   const lan = useApp().me.data?.origin === "lan"
+  const phone = useLayout() === "phone"
   // A number with its meter is said once, by the meter; the line keeps only what has no meter.
   const callsMeter = run.calls_used !== null && run.calls_cap !== null
   const timeMeter = run.seconds !== null && run.seconds_cap !== null
@@ -60,6 +63,35 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
         ? t(outcomeKeys[run.outcome] as Key)
         : run.outcome.replaceAll("_", " ")
   const tone = outcomeTone(run.outcome)
+  const facts = [...parts, run.provider === null ? null : whereRan(t, run.provider, lan), formatInstant(run.started_at, zone, language)].filter(Boolean).join(" · ")
+  const meters =
+    callsMeter || timeMeter ? (
+      <>
+        {callsMeter ? <Meter name={t("meterCalls")} used={run.calls_used ?? 0} cap={run.calls_cap ?? 0} /> : null}
+        {timeMeter ? <Meter name={t("meterTime")} used={Math.round(run.seconds ?? 0)} cap={run.seconds_cap ?? 0} unit="s" /> : null}
+      </>
+    ) : null
+  if (phone)
+    return (
+      <li className="flex items-start gap-3 px-4 py-3">
+        <Tile icon={Cpu} tone={tone ?? "neutral"} />
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <div>
+            <div className="flex items-center justify-between gap-3">
+              <span className={`text-[16px] font-medium ${strong}`}>{roleName(t, run.role)}</span>
+              {outcome ? <Tag tone={tone ?? "neutral"}>{outcome}</Tag> : null}
+            </div>
+            <p className={`mt-0.5 text-[14px] tabular-nums ${muted}`}>{facts}</p>
+          </div>
+          {meters ? <div className="flex flex-col gap-2">{meters}</div> : null}
+          {run.task_id ? (
+            <a href={hrefFor("tasks", run.task_id)} className={`inline-flex min-h-11 w-fit items-center text-[14px] font-medium underline underline-offset-4 decoration-kit-border ${strong}`}>
+              {t("openTask")}
+            </a>
+          ) : null}
+        </div>
+      </li>
+    )
   return (
     <li className={`hy-list__row items-start gap-3 ${compact ? "px-4" : "md:px-5"}`}>
       <span className={`hy-list__icon${tone ? ` hy-list__icon--${tone}` : ""}`} aria-hidden="true">
@@ -70,21 +102,8 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
           <span className="text-sm font-medium text-ink">{roleName(t, run.role)}</span>
           {outcome ? <Badge tone={tone}>{outcome}</Badge> : null}
         </div>
-        <p className="hy-meta hy-num">
-          {[
-            ...parts,
-            run.provider === null ? null : whereRan(t, run.provider, lan),
-            formatInstant(run.started_at, zone, language),
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-        {callsMeter || timeMeter ? (
-          <div className="hy-stack mt-0.5 max-w-xs gap-1">
-            {callsMeter ? <Meter name={t("meterCalls")} used={run.calls_used ?? 0} cap={run.calls_cap ?? 0} /> : null}
-            {timeMeter ? <Meter name={t("meterTime")} used={Math.round(run.seconds ?? 0)} cap={run.seconds_cap ?? 0} unit="s" /> : null}
-          </div>
-        ) : null}
+        <p className="hy-meta hy-num">{facts}</p>
+        {meters ? <div className="hy-stack mt-0.5 max-w-xs gap-1">{meters}</div> : null}
         {run.task_id ? (
           <a
             href={hrefFor("tasks", run.task_id)}
@@ -103,10 +122,37 @@ export function ActivityList({ data, compact = false }: { data: Agents; compact?
   const { t, zone } = useI18n()
   const now = useNow(60_000)
   const day = runsToday(data.runs, now, zone)
+  const privacy = day.runs === 1 ? t("privacyLineOne", { hosted: day.hosted }) : t("privacyLine", { n: day.runs, hosted: day.hosted })
+  if (useLayout() === "phone")
+    return (
+      <div className="flex flex-col">
+        <p className={`px-4 pt-4 pb-3 text-[14px] ${muted}`} data-testid="privacy-line">
+          {privacy}
+        </p>
+        {data.roles.length > 0 ? (
+          <div className="border-y border-kit-border px-4 py-3">
+            <h2 className={`text-[14px] font-medium ${muted}`}>{t("agentsSummary")}</h2>
+            <ul className={`mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1.5 text-[16px] ${strong}`}>
+              {data.roles.map((r) => (
+                <li key={r.role} className="contents">
+                  <span>{roleName(t, r.role)}</span>
+                  <span className={`tabular-nums ${muted}`}>{r.runs_today}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        <ul className="divide-y divide-kit-border">
+          {data.runs.map((run) => (
+            <RunRow key={run.id} run={run} compact={compact} />
+          ))}
+        </ul>
+      </div>
+    )
   return (
     <div className="hy-stack gap-0">
       <p className={`hy-secondary pb-3 ${compact ? "px-4" : "px-4 md:px-5"}`} data-testid="privacy-line">
-        {day.runs === 1 ? t("privacyLineOne", { hosted: day.hosted }) : t("privacyLine", { n: day.runs, hosted: day.hosted })}
+        {privacy}
       </p>
       {data.roles.length > 0 ? (
         <div className={`border-b border-line py-3 ${compact ? "px-4" : "px-4 md:px-5"}`}>

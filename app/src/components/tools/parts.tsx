@@ -125,7 +125,7 @@ export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: 
               }}
             />
             {field.hint ? (
-              <span id={`${base}-${i}-hint`} className="hy-meta">
+              <span id={`${base}-${i}-hint`} className={phone ? `text-[14px] ${kit.muted}` : "hy-meta"}>
                 {field.hint}
               </span>
             ) : null}
@@ -146,8 +146,8 @@ export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: 
         ))}
       </div>
       {armedButton ? (
-        <p className="hy-banner hy-banner--warning w-auto" role="alert">
-          <span className="hy-banner__body">{armedButton.confirm}</span>
+        <p className={phone ? `${kit.card} flex flex-wrap items-center gap-2 p-4 [&>button]:flex-1` : "hy-banner hy-banner--warning w-auto"} role="alert">
+          <span className={phone ? `w-full text-[16px] leading-[22px] ${kit.strong}` : "hy-banner__body"}>{armedButton.confirm}</span>
           <button type="button" className={phone ? kit.btn.danger : `${btn} hy-btn--danger`} disabled={props.disabled} onClick={() => press(armed ?? 0)}>
             {armedButton.confirmLabel ?? armedButton.label}
           </button>

@@ -67,8 +67,9 @@
   --color-kit-overlay: var(--kit-overlay);
 }
 
-/* The kit's radii (ExpoKit radius.sm, md, lg, xl), static so the desktop's square cells (its
-   --radius-lg and --radius-xl are 0) never reach a phone control. */
+/* The kit's radii (ExpoKit radius.sm, md, lg, xl), static on purpose: console.css sets --radius-lg and
+   --radius-xl to 0 on :root for the desktop's square cells, so a phone control that used rounded-lg
+   or rounded-xl would come out square. Phone code uses rounded-kit-* only. */
 @theme {
   --radius-kit-sm: 6px;
   --radius-kit-md: 12px;
@@ -107,11 +108,11 @@
   --kit-primary: #18181b;
   --kit-primary-fg: #fafafa;
   --kit-secondary: #f4f4f5;
-  /* The kit's light success and warning are tuned for fills; as text on white they need a shade
-     deeper to reach 4.5:1 (green-700, amber-700). */
+  /* The kit's light success, warning and danger are tuned for fills; as text on white they need a
+     shade deeper to reach 4.5:1 (green-700, amber-700, red-600). */
   --kit-success: #15803d;
   --kit-warning: #b45309;
-  --kit-danger: #e5484d;
+  --kit-danger: #dc2626;
   --kit-ring: #18181b;
   --kit-overlay: rgb(0 0 0 / 40%);
 }
@@ -128,6 +129,12 @@
   body {
     font-family: system-ui, Roboto, -apple-system, "Segoe UI", sans-serif;
   }
+}
+
+/* Simpler look promises no animation: the vendored typing wave only knows the OS setting, so the app's
+   own switch stops it here (the file stays as upstream ships it). */
+[data-glass-tier="solid"] .kokonut-ai-wave {
+  animation: none;
 }
 
 /* KokonutUI components use Tailwind's `dark` variant; bind it to Hyaline's theme attribute. */

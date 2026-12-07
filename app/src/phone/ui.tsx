@@ -350,7 +350,7 @@ export function Note(props: { icon: LucideIcon; tone?: Tone; children: ReactNode
 }
 
 /** An on/off switch: a real button with role switch, sized for a thumb. */
-export function Switch(props: { id?: string; checked: boolean; onChange: (on: boolean) => void; labelledBy?: string }) {
+export function Switch(props: { id?: string; checked: boolean; onChange: (on: boolean) => void; labelledBy?: string; describedBy?: string; disabled?: boolean }) {
   return (
     <button
       id={props.id}
@@ -358,8 +358,10 @@ export function Switch(props: { id?: string; checked: boolean; onChange: (on: bo
       role="switch"
       aria-checked={props.checked}
       aria-labelledby={props.labelledBy}
+      aria-describedby={props.describedBy}
+      disabled={props.disabled}
       onClick={() => props.onChange(!props.checked)}
-      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-150 ${props.checked ? "bg-kit-primary" : "bg-kit-input"} outline-none focus-visible:ring-2 focus-visible:ring-kit-ring focus-visible:ring-offset-2 focus-visible:ring-offset-kit-bg`}
+      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-150 disabled:opacity-40 ${props.checked ? "bg-kit-primary" : "bg-kit-input"} outline-none focus-visible:ring-2 focus-visible:ring-kit-ring focus-visible:ring-offset-2 focus-visible:ring-offset-kit-bg`}
     >
       <motion.span
         aria-hidden="true"

@@ -677,7 +677,7 @@ function AboutScreen() {
 // ------------------------------------------------------------------ phone sub-pages, on the kit
 
 const sourceTone = { ok: "positive", paused: "neutral", failing: "danger", off: "neutral" } as const
-const segColour = { ok: "bg-emerald-500", paused: "bg-kit-muted-fg", failing: "bg-red-500", off: "bg-kit-input" } as const
+const segColour = { ok: "bg-kit-success", paused: "bg-kit-muted-fg", failing: "bg-kit-danger", off: "bg-kit-input" } as const
 
 /** A phone's pushed page: the way back, its large title, then its groups 24px apart. */
 function Sub(props: { title: string; intro?: string; children: ReactNode }) {

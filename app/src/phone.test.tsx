@@ -622,6 +622,23 @@ describe("the contract's fields", () => {
     expect(await screen.findByTestId("closes-when")).toHaveTextContent(line)
   })
 
+  test("the due date reads as a day, never as the stored ISO text", async () => {
+    // The server sends either a stored date or its own words ("by 24 Dec"); only the date is reformatted.
+    const base = taskDetails.obl_trip01 as TaskDetail
+    mockApi({ "/tasks/obl_trip01": ok({ ...base, why: { ...base.why, due: "2026-12-24" } }) })
+    renderApp("#/tasks/obl_trip01")
+    const title = await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })
+    expect(title.nextElementSibling).toHaveTextContent("Thu 24 Dec")
+    expect(title.nextElementSibling).not.toHaveTextContent("2026-12-24")
+  })
+
+  test("a due the server already worded stays as sent", async () => {
+    mockApi()
+    renderApp("#/tasks/obl_trip01")
+    const title = await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })
+    expect(title.nextElementSibling).toHaveTextContent("by 24 Dec")
+  })
+
   test.each([
     ["a null", ok({ schema: 1, awaiting: null })],
     ["a server without the field", ok({ schema: 1 })],
