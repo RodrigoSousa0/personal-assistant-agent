@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# jmdns (capacitor-zeroconf) logs through slf4j; the optional binding is absent, so R8 must not fail on it.
+-dontwarn org.slf4j.impl.StaticLoggerBinder
