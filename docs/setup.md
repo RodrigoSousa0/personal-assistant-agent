@@ -872,11 +872,23 @@ chat inside it answers in the language you write in, as in Telegram and the term
 
 `john app` opens an app window (Microsoft Edge in its standard folder; otherwise it prints the link
 for you to open) signed in with a one-time link that works once, for two minutes. If `john run` is
-not running it says so and does nothing else; with `--no-open` it prints the link instead. The
+not running it says so and does nothing else; with `--no-open` it prints the link instead, and with
+`--json` it prints it as one JSON document (for the desktop app below). The
 app shows your tasks, memory, sources and what John AI's agents did, and you can chat, run
 commands, answer confirmations and approve changes in it (an approval needs its one-use code, as in
 the terminal). Until you pair a phone, nothing else on your network can reach it, and a browser tab
 on another site cannot either.
+
+**Desktop app (optional).** A small Windows program opens John AI in its own window with one
+click, and starts John AI first when it is not running, so you never need a terminal for it. It
+checks the app's port; if nothing answers it starts the autostart task from `john service install`,
+or else runs `john run` in the background with no console window; it waits up to a minute, then
+signs in with a fresh one-time link from `john app --json` and shows the same app as `john app`.
+Its window opens only John AI's own address; a tray icon has *Open John* and *Quit* (Quit closes
+the window, John AI keeps running). It finds `john` on `PATH`, or set `PA_JOHN_EXE` to the full
+path of `john.exe`. Build it as described in [desktop-app/README.md](../desktop-app/README.md).
+The program is not code-signed, so the first time Windows SmartScreen warns: *More info* →
+*Run anyway*.
 
 **Your phone, on the same Wi-Fi.** In the app, More → Devices → Pair a phone shows a QR code.
 Scan it with the phone's camera within five minutes, on the same Wi-Fi, and give the phone a name.
