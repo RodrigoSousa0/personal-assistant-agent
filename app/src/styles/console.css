@@ -1,7 +1,10 @@
 /*
- * APP-7, the agent console. Hyaline stays the token source; this file re-tunes its tokens for a dense
- * desktop workspace (neutral graphite, dark first) and improves its components in the
- * `components` layer, so every screen inherits the new look without a second design system.
+ * APP-7, the agent console, on BigBrainUI (KokonutUI's catalog look). Hyaline's class names stay;
+ * this file sets its tokens to BigBrainUI's values and re-shapes its components in the `components`
+ * layer, so every desktop screen inherits the new look without a second design system: pure white
+ * or pure black, one hairline (`line`) instead of cards and shadows, square cells, pill buttons,
+ * Geist set tight, and one chrome colour, leaf green, for codes. The phone has its own kit
+ * (src/phone/ui.tsx, BigBrainUI Mobile); only the shell's chrome is shared.
  *
  * The one rule kept from APP-6: the accent (ink-on-ink, no hue: a bright accent read as decoration)
  * marks the next action, the selected item and focus, nothing else. Waiting on the owner is amber, broken is red, prepared or informative is blue, done is green.
@@ -16,96 +19,99 @@
   :root,
   [data-theme="dusk"] {
     color-scheme: dark;
-    --field-base: #0c0c0d;
-    --field-deep: #0c0c0d;
-    --canvas: #0c0c0d;
-    --surface: #141415;
-    --surface-raised: #18181a;
-    --surface-overlay: #1c1c1e;
-    --glass-1: #141415;
-    --glass-2: #18181a;
-    --glass-3: rgb(28 28 30 / 98%);
-    --glass-control: rgb(255 255 255 / 5%);
-    --glass-control-hover: rgb(255 255 255 / 9%);
-    --glass-rim: rgb(255 255 255 / 7%);
-    --glass-edge: rgb(0 0 0 / 40%);
-    --scrim: rgb(4 4 5 / 64%);
-    --ink: #ededee;
-    --ink-muted: #9b9ba1;
-    --ink-disabled: #5d5d63;
-    --line: rgb(255 255 255 / 7%);
+    --field-base: #000000;
+    --field-deep: #000000;
+    --canvas: #000000;
+    --surface: #0a0a0a;
+    --surface-raised: #0a0a0a;
+    --surface-overlay: #0a0a0a;
+    --glass-1: #000000;
+    --glass-2: #0a0a0a;
+    --glass-3: #0a0a0a;
+    --glass-control: rgb(255 255 255 / 7%);
+    --glass-control-hover: rgb(255 255 255 / 12%);
+    --glass-rim: rgb(255 255 255 / 14%);
+    --glass-edge: rgb(255 255 255 / 14%);
+    --scrim: rgb(0 0 0 / 60%);
+    --ink: #ffffff;
+    --ink-muted: rgb(255 255 255 / 60%);
+    --ink-disabled: rgb(255 255 255 / 35%);
+    --line: rgb(255 255 255 / 14%);
     --line-strong: rgb(255 255 255 / 40%);
-    --focus: #8fa9c7;
-    --positive: #6bbf94;
-    --warning: #d8a656;
-    --danger: #e07a76;
-    --info: #8aa8d6;
-    --accent: #ededee;
-    --on-accent: #111113;
-    --accent-text: #ededee;
-    --accent-soft: rgb(255 255 255 / 8%);
+    --focus: rgb(255 255 255 / 35%);
+    --positive: #34d399;
+    --warning: #fbbf24;
+    --danger: #f87171;
+    --info: #60a5fa;
+    --accent: #ffffff;
+    --on-accent: #000000;
+    --accent-text: #ffffff;
+    --accent-soft: rgb(255 255 255 / 7%);
+    --leaf: #3bb44b;
     --shadow-rim: none;
     --shadow-float: none;
-    --shadow-overlay: 0 1px 0 rgb(255 255 255 / 4%) inset, 0 24px 48px -16px rgb(0 0 0 / 70%), 0 2px 8px rgb(0 0 0 / 40%);
-    --jc-raise: 0 1px 0 rgb(255 255 255 / 4%) inset, 0 10px 30px -14px rgb(0 0 0 / 70%);
-    --jc-hover: rgb(255 255 255 / 3.5%);
-    --jc-select: rgb(255 255 255 / 6%);
-    --jc-stripe-held: #9b9ba1;
-    --jc-thread-on: #9b9ba1;
+    --shadow-overlay: 0 0 0 1px rgb(255 255 255 / 14%), 0 6px 20px -10px rgb(0 0 0 / 80%);
+    --jc-raise: none;
+    --jc-hover: rgb(255 255 255 / 7%);
+    --jc-select: rgb(255 255 255 / 10%);
+    --jc-stripe-held: rgb(255 255 255 / 60%);
+    --jc-thread-on: rgb(255 255 255 / 60%);
     --jc-thread-off: rgb(255 255 255 / 24%);
   }
 
   [data-theme="day"] {
     color-scheme: light;
-    --field-base: #f5f5f6;
-    --field-deep: #f5f5f6;
-    --canvas: #f5f5f6;
-    --surface: #ffffff;
-    --surface-raised: #fbfcfc;
+    --field-base: #ffffff;
+    --field-deep: #ffffff;
+    --canvas: #ffffff;
+    --surface: #fafafa;
+    --surface-raised: #fafafa;
     --surface-overlay: #ffffff;
     --glass-1: #ffffff;
-    --glass-2: #fbfcfc;
-    --glass-3: rgb(255 255 255 / 99%);
-    --glass-control: rgb(13 30 32 / 4%);
-    --glass-control-hover: rgb(13 30 32 / 8%);
-    --glass-rim: #e4e4e7;
-    --glass-edge: rgb(0 0 0 / 3%);
-    --scrim: rgb(13 22 24 / 32%);
-    --ink: #18181b;
-    --ink-muted: #56565e;
-    --ink-disabled: #8b9697;
-    --line: #e4e4e7;
-    --line-strong: rgb(13 20 21 / 45%);
-    --focus: #3d5f86;
-    --positive: #0a6b4a;
-    --warning: #8a5a00;
-    --danger: #b42318;
-    --info: #1d4fd1;
-    --accent: #18181b;
+    --glass-2: #fafafa;
+    --glass-3: #ffffff;
+    --glass-control: rgb(0 0 0 / 5%);
+    --glass-control-hover: rgb(0 0 0 / 9%);
+    --glass-rim: rgb(0 0 0 / 13%);
+    --glass-edge: rgb(0 0 0 / 13%);
+    --scrim: rgb(0 0 0 / 40%);
+    --ink: #000000;
+    --ink-muted: rgb(0 0 0 / 60%);
+    --ink-disabled: rgb(0 0 0 / 35%);
+    --line: rgb(0 0 0 / 13%);
+    --line-strong: rgb(0 0 0 / 45%);
+    --focus: rgb(0 0 0 / 25%);
+    /* The components' accents (emerald, amber, red, blue), a shade deep enough for text on white. */
+    --positive: #047857;
+    --warning: #b45309;
+    --danger: #dc2626;
+    --info: #155dfc;
+    --accent: #000000;
     --on-accent: #ffffff;
-    --accent-text: #18181b;
-    --accent-soft: rgb(24 24 27 / 6%);
-    --shadow-overlay: 0 24px 48px -18px rgb(13 30 32 / 18%), 0 2px 8px rgb(13 30 32 / 6%);
-    --jc-raise: 0 10px 30px -16px rgb(13 30 32 / 22%), 0 1px 2px rgb(13 30 32 / 5%);
-    --jc-hover: rgb(13 30 32 / 3%);
-    --jc-select: rgb(24 24 27 / 5%);
-    --jc-stripe-held: #52525b;
-    --jc-thread-on: #4d5a5b;
-    --jc-thread-off: rgb(13 20 21 / 34%);
+    --accent-text: #000000;
+    --accent-soft: rgb(0 0 0 / 5%);
+    --leaf: #15852a;
+    --shadow-overlay: 0 0 0 1px rgb(0 0 0 / 8%), 0 1px 2px 0 rgb(0 0 0 / 4%), 0 6px 20px -10px rgb(0 0 0 / 12%);
+    --jc-raise: none;
+    --jc-hover: rgb(0 0 0 / 5%);
+    --jc-select: rgb(0 0 0 / 7%);
+    --jc-stripe-held: rgb(0 0 0 / 60%);
+    --jc-thread-on: rgb(0 0 0 / 60%);
+    --jc-thread-off: rgb(0 0 0 / 30%);
   }
 
   /* Hyaline names the family "Geist"; the bundled Fontsource face is "Geist Sans". */
   :root {
-    --jc-fs-body: 16px;
+    --jc-fs-body: 15px;
     --jc-fs-secondary: 14px;
     --jc-fs-meta: 12px;
     --jc-fs-title: 20px;
-    --jc-fs-heading: 26px;
+    --jc-fs-heading: 40px;
     --radius-xs: 6px;
     --radius-sm: 6px;
     --radius-md: 6px;
-    --radius-lg: 10px;
-    --radius-xl: 10px;
+    --radius-lg: 0;
+    --radius-xl: 0;
     --radius-full: 999px;
     --font-display: "Geist Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
     --font-text: "Geist Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -139,9 +145,12 @@
     }
   }
 
+  /* Codes are the chrome's one colour: leaf green, Geist Mono (BigBrainUI's catalog codes). */
   .jc-code {
     font-family: "Geist Mono", var(--font-mono);
     font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    color: var(--leaf);
   }
 
   /* Hyaline sets counts, badges, list meta and table heads in mono; here only codes are. */
@@ -172,7 +181,7 @@
   .hy-glass {
     background: var(--surface);
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: 0;
     box-shadow: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -180,7 +189,7 @@
 
   .hy-glass--card,
   .hy-glass--2 {
-    border-radius: 10px;
+    border-radius: 0;
   }
 
   .hy-glass--2 {
@@ -194,14 +203,14 @@
   }
 
   .hy-title {
-    font-size: 16px;
-    line-height: 1.35;
-    font-weight: 600;
+    font-size: 15px;
+    line-height: 1.5;
+    font-weight: 500;
     letter-spacing: -0.01em;
   }
 
   .hy-label {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
   }
 
@@ -214,18 +223,19 @@
     letter-spacing: 0;
   }
 
+  /* BigBrainUI's section heading: type does the decorating, set tight and flush left. */
   .hy-display-sm {
-    font-size: 26px;
-    line-height: 1.2;
-    letter-spacing: -0.02em;
+    font-size: 40px;
+    line-height: 1;
+    letter-spacing: -0.045em;
     font-weight: 600;
   }
 
   /* Buttons: 6px corners, a quiet resting fill, a crisp border; the primary is the accent. */
   .hy-btn {
     --hy-h: 36px;
-    border-radius: 6px;
-    font-size: 14px;
+    border-radius: 999px;
+    font-size: 13px;
     font-weight: 500;
     border: 1px solid var(--line);
     background: var(--glass-control);
@@ -247,8 +257,8 @@
 
   .hy-btn--sm {
     --hy-h: 30px;
-    padding: 0 10px;
-    font-size: 14px;
+    padding: 0 12px;
+    font-size: 13px;
   }
 
   .hy-btn--lg {
@@ -272,8 +282,8 @@
     background: var(--accent);
     color: var(--on-accent);
     border-color: transparent;
-    box-shadow: none;
-    font-weight: 600;
+    box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 14%), 0 1px 2px 0 rgb(0 0 0 / 16%);
+    font-weight: 500;
   }
 
   .hy-btn--primary:hover {
@@ -431,7 +441,7 @@
   }
 
   .hy-banner {
-    border-radius: 10px;
+    border-radius: 0;
     background: color-mix(in srgb, var(--hy-tone, var(--ink-muted)) 8%, var(--surface));
     border: 1px solid color-mix(in srgb, var(--hy-tone, var(--ink-muted)) 25%, transparent);
     box-shadow: none;
@@ -457,7 +467,7 @@
   }
 
   .hy-cmd {
-    border-radius: 10px;
+    border-radius: 0;
   }
 
   .hy-cmd__item {
@@ -476,11 +486,11 @@
   }
 
   .hy-toast {
-    border-radius: 10px;
+    border-radius: 0;
   }
 
   .hy-empty__icon {
-    border-radius: 10px;
+    border-radius: 0;
   }
 
   .hy-evidence {
@@ -755,15 +765,15 @@
     max-width: 960px;
   }
 
-  /* Hyaline MobileShell: the one blurred bar at rest, floating 12px above the home indicator,
-     with a rim so the blur always has a visible edge. */
+  /* The phone's tab bar, on BigBrainUI Mobile's kit: a solid card surface with one hairline,
+     floating 12px above the home indicator. No blur: on a phone blur belongs over media only. */
   .hy-tabbar {
-    background: color-mix(in srgb, var(--surface-overlay) 92%, transparent);
-    border: 1px solid var(--glass-rim);
+    background: var(--kit-card);
+    border: 1px solid var(--kit-border);
     border-radius: 10px;
-    box-shadow: var(--shadow-overlay);
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     height: 56px;
     padding: 0 4px;
   }
@@ -939,7 +949,7 @@
   }
 
   .hy-nav {
-    border-radius: 10px;
+    border-radius: 0;
     padding: 4px;
   }
 
@@ -1234,7 +1244,7 @@
     max-width: min(22rem, calc(100vw - 2rem));
     padding: 10px;
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface-overlay);
     box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
   }
@@ -1531,7 +1541,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 10px 12px;
-    border-radius: 10px;
+    border-radius: 0;
     border: 1px solid var(--line);
     background: var(--surface-raised);
   }
@@ -1573,7 +1583,7 @@
     grid-template-columns: 16px minmax(0, 1fr);
     gap: 2px 10px;
     padding: 12px 14px;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface-raised);
     border: 1px solid var(--line);
   }
@@ -1671,7 +1681,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 10px 10px 8px 14px;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface-raised);
     border: 1px solid var(--line);
     box-shadow: var(--jc-raise);
@@ -1796,7 +1806,7 @@
     flex-direction: column;
     gap: 4px;
     padding: 4px;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--glass-control);
     border: 1px solid var(--line);
   }
@@ -2001,7 +2011,7 @@
     flex-direction: column;
     gap: 12px;
     padding: 14px 16px;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface-raised);
     border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--line));
     box-shadow: inset 3px 0 0 var(--warning);
@@ -2070,7 +2080,7 @@
   }
 
   .hy-beam::before {
-    border-radius: 10px;
+    border-radius: 0;
   }
 
   /* Quiet "not available yet" note: one muted sentence, no badge, never a dashed box. */
@@ -2144,7 +2154,7 @@
   .jc-map {
     position: relative;
     width: 100%;
-    border-radius: 10px;
+    border-radius: 0;
     border: 1px solid var(--line);
     background:
       radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 60%),
@@ -2279,7 +2289,7 @@
   .jc-tl {
     position: relative;
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface);
     padding: 16px 16px 12px;
     overflow-x: auto;
@@ -2387,7 +2397,7 @@
     flex-direction: column;
     gap: 16px;
     padding: 18px 20px 20px;
-    border-radius: 10px;
+    border-radius: 0;
     border: 1px solid var(--line);
     background: var(--surface);
   }
@@ -2398,7 +2408,7 @@
     align-items: center;
     gap: 12px;
     padding: 18px 16px;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface-raised);
     border: 1px solid var(--line);
   }
@@ -2419,7 +2429,7 @@
     width: 44px;
     height: 44px;
     padding: 10px;
-    border-radius: 10px;
+    border-radius: 0;
     border: 1px solid var(--line);
     background: var(--surface);
     color: var(--ink);
@@ -2682,7 +2692,7 @@
     overflow: hidden;
     padding: 0;
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--jc-cell);
     box-shadow: none;
     -webkit-backdrop-filter: none;
@@ -2993,7 +3003,7 @@
   .jc-profile {
     display: flex;
     flex-direction: column;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--jc-cell, var(--surface-raised));
     border: 1px solid var(--line);
     color: var(--ink);
@@ -3146,7 +3156,7 @@
   .jc-stack__card {
     position: relative;
     transform-origin: top center;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--jc-cell, var(--surface-raised));
     border: 1px solid var(--line);
     box-shadow: 0 1px 0 rgb(255 255 255 / 4%) inset;
@@ -3165,7 +3175,7 @@
 
   /* The schedule tray: an outer frame one step off the field, a strip, then the card. */
   .jc-tray {
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--jc-cell, var(--surface-raised));
     border: 1px solid var(--line);
     overflow: hidden;
@@ -3212,7 +3222,7 @@
     flex-direction: column;
     gap: 2px;
     padding: 12px;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--jc-cell, var(--surface-raised));
     border: 1px solid var(--line);
     color: var(--ink);
@@ -3259,7 +3269,7 @@
     --stub: 44px;
     display: flex;
     flex-direction: column;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface-overlay);
     border: 1px solid var(--line);
     /* Two notches where the stub tears off. */
