@@ -62,7 +62,7 @@ export function TaskChange({ task }: { task: Pick<Task, "id" | "state"> }) {
         id={`${panel}-toggle`}
         className={phone ? `${kit.secondary} w-full` : `${btn} w-fit`}
         aria-expanded={open}
-        aria-controls={panel}
+        aria-controls={open ? panel : undefined}
         onClick={() => (open ? close() : setOpen(true))}
       >
         {t("tkChange")}

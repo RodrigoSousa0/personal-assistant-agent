@@ -11,7 +11,7 @@ const desk = "hy-btn hy-btn--sm min-h-12 md:min-h-8"
 
 /** A snooze offers three ways: 3 hours, tomorrow morning, or the owner's own words on one line.
  * Escape closes the choices and gives focus back to Snooze. */
-function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boolean; describedBy?: string }) {
+function SnoozeMenu({ id, disabled }: { id: string; disabled: boolean }) {
   const { t } = useI18n()
   const phone = useLayout() === "phone"
   const button = phone ? `${kit.secondary} w-full` : desk
@@ -61,7 +61,6 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
         id={`${menuId}-toggle`}
         className={button}
         disabled={disabled}
-        aria-describedby={describedBy}
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => (open ? close() : setOpen(true))}
@@ -123,18 +122,14 @@ export function TaskActions(props: {
   task: Pick<Task, "id" | "handle" | "state">
   /** Show the commands line under the buttons (the detail does; a list shows it once). */
   hint?: boolean
-  /** The id of a commands line that is on the screen already. */
-  describedBy?: string
   variant?: "row" | "focus"
 }) {
   const actions = useActions()
   const { t } = useI18n()
-  const own = useId()
   const phone = useLayout() === "phone"
   if (actions.lan) return null
   // A dead control is not drawn: until the route answers, the detail says so once in words.
-  if (actions.waiting) return props.hint ? <Waiting feature="commands" handle={props.task.handle} id={own} /> : null
-  const hintId = props.describedBy ?? (props.hint ? own : undefined)
+  if (actions.waiting) return props.hint ? <Waiting feature="commands" handle={props.task.handle} /> : null
   const disabled = !actions.enabled || actions.busy
   const send = (text: string) => void actions.run(text)
   const id = props.task.id
@@ -146,19 +141,19 @@ export function TaskActions(props: {
       <div className={phone ? "flex gap-2 [&>*]:flex-1" : "hy-row gap-2"}>
         {props.task.state === "proposed" ? (
           <>
-            <button type="button" className={first} disabled={disabled} aria-describedby={hintId} onClick={() => send(command.accept(id))}>
+            <button type="button" className={first} disabled={disabled} onClick={() => send(command.accept(id))}>
               {t("accept")}
             </button>
-            <button type="button" className={button} disabled={disabled} aria-describedby={hintId} onClick={() => send(command.dismiss(id))}>
+            <button type="button" className={button} disabled={disabled} onClick={() => send(command.dismiss(id))}>
               {t("dismiss")}
             </button>
           </>
         ) : (
           <>
-            <button type="button" className={first} disabled={disabled} aria-describedby={hintId} onClick={() => send(command.done(id))}>
+            <button type="button" className={first} disabled={disabled} onClick={() => send(command.done(id))}>
               {t("done")}
             </button>
-            <SnoozeMenu id={id} disabled={disabled} describedBy={hintId} />
+            <SnoozeMenu id={id} disabled={disabled} />
           </>
         )}
       </div>
