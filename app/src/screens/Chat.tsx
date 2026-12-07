@@ -1,4 +1,4 @@
-import { ArrowUp, ListChecks, Quote } from "lucide-react"
+import { ArrowUp, ListChecks, Quote, TriangleAlert } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react"
 import { history, isFinal } from "@/api/harness"
 import type { Activity, Turn, TurnsPage } from "@/api/types"
@@ -7,6 +7,8 @@ import { ChatControls } from "@/components/ChatControls"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { Waiting } from "@/components/Waiting"
 import { Details, InterfaceBadge, Text, Tip } from "@/components/ui"
+import { useLayout } from "@/lib/layout"
+import * as kit from "@/phone/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
@@ -71,30 +73,49 @@ export function merge(lists: Turn[][]): Turn[] {
   return [...byId.values()].sort(byTime)
 }
 
+// A phone's thread, on the kit: the owner's words in a filled bubble on the right, John's answer
+// as plain text beside a small mark, sources as quiet chips.
+const k = {
+  bubble: "max-w-[85%] rounded-2xl rounded-br-md bg-zinc-900 px-3.5 py-2 text-[15px] leading-snug text-white break-words whitespace-pre-wrap dark:bg-zinc-100 dark:text-zinc-900",
+  answer: "flex items-start gap-2.5",
+  mark: "grid size-7 shrink-0 place-items-center rounded-full bg-zinc-100 text-[13px] font-semibold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200",
+  cite: "inline-flex min-h-8 items-center gap-1.5 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 [&>svg]:size-3.5",
+  meta: `text-[13px] ${kit.muted}`,
+}
+
 function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
   const { t } = useI18n()
   const { me } = useApp()
+  const phone = useLayout() === "phone"
   if (turn.state === "queued") {
     return (
-      <div className="jc-answer" data-testid="turn-queued">
-        <span className="hy-msg__mark grid place-items-center" aria-hidden="true">
+      <div className={phone ? k.answer : "jc-answer"} data-testid="turn-queued">
+        <span className={phone ? k.mark : "hy-msg__mark grid place-items-center"} aria-hidden="true">
           J
         </span>
         <div className="hy-stack min-w-0 gap-1">
-          <span className="hy-typing" role="status" aria-label={t("typing")}>
-            <i />
-            <i />
-            <i />
-          </span>
+          {phone ? (
+            <span className="flex h-7 items-center gap-1" role="status" aria-label={t("typing")}>
+              {[0, 1, 2].map((i) => (
+                <span key={i} className="size-1.5 animate-pulse rounded-full bg-zinc-400" style={{ animationDelay: `${i * 160}ms` }} />
+              ))}
+            </span>
+          ) : (
+            <span className="hy-typing" role="status" aria-label={t("typing")}>
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
           {turn.activity ? (
-            <p className="hy-meta hy-num" data-testid="activity">
+            <p className={phone ? k.meta : "hy-meta hy-num"} data-testid="activity">
               {/* What John is doing, in words; steps and seconds are under Details once it answers. */}
               {activityLine(t, { ...turn.activity, calls_used: null, calls_cap: null, seconds: null }, earlierAhead)}
             </p>
           ) : null}
           {/* Only the first turn in line can be waiting for the model itself. */}
           {!earlierAhead && turn.activity?.stage === "waiting" && me.data?.model && me.data.model !== "resident" ? (
-            <p className="hy-meta" role="status" data-testid="model-state" data-model={me.data.model}>
+            <p className={phone ? k.meta : "hy-meta"} role="status" data-testid="model-state" data-model={me.data.model}>
               {t(me.data.model === "unavailable" ? "modelDown" : "modelLoading")}
             </p>
           ) : null}
@@ -109,12 +130,18 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
         ? refusedLine(t, turn.category)
         : t("turnErased")
   return (
-    <div className="jc-answer" data-state={turn.state}>
-      <span className="hy-msg__mark grid place-items-center" aria-hidden="true">
+    <div className={phone ? k.answer : "jc-answer"} data-state={turn.state}>
+      <span className={phone ? k.mark : "hy-msg__mark grid place-items-center"} aria-hidden="true">
         J
       </span>
       <div className="hy-stack min-w-0 gap-2.5">
-        <p className={`break-words whitespace-pre-wrap${turn.state === "answered" ? " text-ink" : " text-ink-muted"}`}>
+        <p
+          className={
+            phone
+              ? `pt-0.5 text-[15px] leading-relaxed break-words whitespace-pre-wrap ${turn.state === "answered" ? kit.strong : kit.muted}`
+              : `break-words whitespace-pre-wrap${turn.state === "answered" ? " text-ink" : " text-ink-muted"}`
+          }
+        >
           <bdi>{text}</bdi>
         </p>
         {turn.state === "answered" && turn.reply && turn.reply.citations.length > 0 ? (
@@ -122,12 +149,12 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
             {turn.reply.citations.map((citation, index) => (
               <li key={index}>
                 {citation.kind === "task" && citation.task_id ? (
-                  <a href={hrefFor("tasks", citation.task_id)} className="jc-cite">
+                  <a href={hrefFor("tasks", citation.task_id)} className={phone ? k.cite : "jc-cite"}>
                     <ListChecks aria-hidden="true" />
                     <Text value={citation.label} />
                   </a>
                 ) : (
-                  <span className="jc-cite">
+                  <span className={phone ? k.cite : "jc-cite"}>
                     <Quote aria-hidden="true" />
                     <Text value={citation.label} />
                   </span>
@@ -155,17 +182,18 @@ function LocalReply({ entry }: { entry: LocalEntry }) {
   const { t } = useI18n()
   const { confirmations } = useApp()
   const held = entry.heldId ? confirmations.data?.items.find((i) => i.id === entry.heldId) : undefined
+  const phone = useLayout() === "phone"
   return (
-    <div className="hy-stack gap-3" data-testid="local-entry">
-      <div className="jc-bubble break-words whitespace-pre-wrap">
+    <div className={phone ? "flex flex-col gap-3" : "hy-stack gap-3"} data-testid="local-entry">
+      <div className={phone ? `${k.bubble} self-end` : "jc-bubble break-words whitespace-pre-wrap"}>
         <bdi>{entry.text}</bdi>
       </div>
-      <div className="jc-answer">
-        <span className="hy-msg__mark grid place-items-center" aria-hidden="true">
+      <div className={phone ? k.answer : "jc-answer"}>
+        <span className={phone ? k.mark : "hy-msg__mark grid place-items-center"} aria-hidden="true">
           J
         </span>
         <div className="hy-stack min-w-0 gap-3">
-          <p className={`break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
+          <p className={phone ? `pt-0.5 text-[15px] leading-relaxed break-words whitespace-pre-wrap ${entry.executed ? kit.strong : kit.muted}` : `break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
             <bdi>{entry.heldId && !held && confirmations.data ? t("refAlreadyDecided") : entry.reply}</bdi>
           </p>
           {held ? <ConfirmationCard item={held} /> : null}
@@ -177,12 +205,13 @@ function LocalReply({ entry }: { entry: LocalEntry }) {
 
 function Asked({ turn }: { turn: Turn }) {
   const { t, language, zone } = useI18n()
+  const phone = useLayout() === "phone"
   return (
     <div className="flex flex-col items-end gap-1">
-      <div className="jc-bubble break-words whitespace-pre-wrap">
-        {turn.question === null ? <span className="text-ink-muted">{t("turnErased")}</span> : <bdi>{turn.question}</bdi>}
+      <div className={phone ? k.bubble : "jc-bubble break-words whitespace-pre-wrap"}>
+        {turn.question === null ? <span className="opacity-70">{t("turnErased")}</span> : <bdi>{turn.question}</bdi>}
       </div>
-      <p className="jc-asked-meta">
+      <p className={phone ? `flex items-center gap-1.5 text-[12px] ${kit.muted}` : "jc-asked-meta"}>
         <InterfaceBadge
           iface={turn.interface}
           label={turn.interface === "telegram" ? t("fromTelegram") : turn.interface === "terminal" ? t("fromTerminal") : undefined}
@@ -198,6 +227,16 @@ function Asked({ turn }: { turn: Turn }) {
 /** An empty thread opens on John itself, centred, like a messenger's first screen: who answers, then why it is quiet. */
 function Welcome({ children }: { children: ReactNode }) {
   const { t } = useI18n()
+  if (useLayout() === "phone")
+    return (
+      <div className="flex flex-col items-center gap-3 px-6 pt-16 pb-6 text-center">
+        <span className="grid size-12 place-items-center rounded-full bg-zinc-900 text-[18px] font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900" aria-hidden="true">
+          J
+        </span>
+        <p className={`text-[17px] font-semibold ${kit.strong}`}>{t("chatWelcome")}</p>
+        <div className={`text-[14px] ${kit.muted}`}>{children}</div>
+      </div>
+    )
   return (
     <div className="jc-welcome">
       <span className="john-mark jc-welcome__mark" aria-hidden="true">
@@ -210,6 +249,7 @@ function Welcome({ children }: { children: ReactNode }) {
 }
 
 export function ChatScreen() {
+  const phone = useLayout() === "phone"
   const { t, language } = useI18n()
   const { features } = useFeatures()
   const chat = useChat()
@@ -312,7 +352,7 @@ export function ChatScreen() {
             <>
               {more ? (
                 <div className="flex justify-center">
-                  <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" disabled={loadingEarlier} onClick={() => void showEarlier()}>
+                  <button type="button" className={phone ? kit.btn.secondary : "hy-btn hy-btn--sm min-h-12 md:min-h-8"} disabled={loadingEarlier} onClick={() => void showEarlier()}>
                     {t("showEarlier")}
                   </button>
                 </div>
@@ -350,6 +390,17 @@ export function ChatScreen() {
         <ChatControls answering={turns.some((turn) => !isFinal(turn.state))} />
         {chat.notice?.kind === "commands" ? (
           <Waiting feature="commands" handle={first?.handle} />
+        ) : chat.notice && phone ? (
+          <kit.Note icon={TriangleAlert} tone="warning" role="alert">
+            <span className="flex flex-wrap items-center gap-2">
+              {chat.notice.text}
+              {chat.notice.retryable ? (
+                <button type="button" className={kit.btn.secondary} onClick={() => void chat.retry().then((ok) => ok && setText(""))}>
+                  {t("retry")}
+                </button>
+              ) : null}
+            </span>
+          </kit.Note>
         ) : chat.notice ? (
           <p className="hy-banner hy-banner--warning" role="alert">
             <span className="hy-banner__body">{chat.notice.text}</span>
@@ -361,13 +412,13 @@ export function ChatScreen() {
           </p>
         ) : null}
         {/* KokonutUI AI composer: suggestions in a quiet frame, the field on the card inside it. */}
-        <div className="jc-composer-tray">
-          <div className="jc-suggest" role="group" aria-label={t("chatSuggestions")}>
+        <div className={phone ? "flex flex-col gap-2" : "jc-composer-tray"}>
+          <div className={phone ? "-mx-4 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none]" : "jc-suggest"} role="group" aria-label={t("chatSuggestions")}>
             {chips.map((key) => (
               <button
                 key={key}
                 type="button"
-                className="shrink-0"
+                className={phone ? `h-9 shrink-0 rounded-full bg-white px-3.5 text-[14px] whitespace-nowrap ring-1 ring-black/[0.08] disabled:opacity-40 dark:bg-zinc-900 dark:ring-white/[0.1] ${kit.strong}` : "shrink-0"}
                 disabled={!on || chat.sending}
                 aria-describedby={on ? undefined : note}
                 onClick={() => {
@@ -379,7 +430,11 @@ export function ChatScreen() {
               </button>
             ))}
           </div>
-          <form className="jc-composer" onSubmit={(event) => void submit(event)}>
+          <form
+            className={phone ? `${kit.card} flex items-end gap-2 rounded-3xl py-1.5 pr-1.5 pl-4` : "jc-composer"}
+            data-composer=""
+            onSubmit={(event) => void submit(event)}
+          >
             <textarea
               ref={box}
               aria-label={t("chatInput")}
@@ -390,7 +445,7 @@ export function ChatScreen() {
               value={text}
               disabled={!on}
               aria-describedby={on ? undefined : note}
-              className="min-h-11 md:min-h-12"
+              className={phone ? `min-h-10 flex-1 resize-none bg-transparent py-2 text-[15px] outline-none placeholder:text-zinc-400 ${kit.strong}` : "min-h-11 md:min-h-12"}
               autoComplete="off"
               onChange={(event) => {
                 setText(event.target.value)
@@ -398,12 +453,12 @@ export function ChatScreen() {
               }}
               onKeyDown={onKey}
             />
-            <div className="jc-composer__bar">
+            <div className={phone ? "contents" : "jc-composer__bar"}>
               <span className="hy-meta hidden md:inline">{t("composerHint")}</span>
               <Tip label={t("send")} shortcut="Enter" align="end" side="top">
                 <button
                   type="submit"
-                  className="hy-btn hy-btn--primary jc-send"
+                  className={phone ? "grid size-9 shrink-0 place-items-center rounded-full bg-zinc-900 text-white transition-transform active:scale-95 disabled:opacity-30 dark:bg-zinc-100 dark:text-zinc-900 [&>svg]:size-4" : "hy-btn hy-btn--primary jc-send"}
                   disabled={!on || chat.sending || text.trim() === ""}
                   aria-describedby={on ? undefined : note}
                   aria-label={t("send")}

@@ -814,11 +814,11 @@
 
   /* While the owner types in the chat on a phone the keyboard is up: the tab bar steps aside and
      the thread gets its room. */
-  [data-layout="phone"]:has(.jc-composer textarea:focus) .jc-tabbar {
+  [data-layout="phone"]:has([data-composer] textarea:focus) .jc-tabbar {
     display: none;
   }
 
-  [data-layout="phone"]:has(.jc-composer textarea:focus) .jc-clear-tabbar--chat {
+  [data-layout="phone"]:has([data-composer] textarea:focus) .jc-clear-tabbar--chat {
     --jc-tabbar-clear: 12px;
   }
 
@@ -1708,7 +1708,7 @@
     opacity: 1;
   }
 
-  .jc-composer textarea:focus-visible,
+  [data-composer] textarea:focus-visible,
   .jc-composer input:focus-visible {
     outline: none;
   }
