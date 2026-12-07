@@ -904,6 +904,9 @@ network.
   same account on both and turn on HTTPS certificates for it. In the app, Setup → Use the app away
   from home → Turn on, then pair the phone again from Devices. Its code then names the private
   Tailscale address, so the phone works on any network without opening anything to the internet.
+- **Android app (optional).** Instead of the browser, an Android phone can use a small app that
+  finds John AI on the Wi-Fi and scans the pairing QR code itself; it then opens the same web app.
+  Build and install it as described in [android-app/README.md](../android-app/README.md).
 
 **Setup from the app (on this computer only).** The setup steps of `john onboard` and the admin
 commands (doctor, Google sign-in, WhatsApp pairing and chats, Telegram pairing, keys, MCP servers,

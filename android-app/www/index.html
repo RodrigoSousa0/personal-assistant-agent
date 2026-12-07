@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>John AI</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main>
+      <h1>John AI</h1>
+      <p id="status" role="status" aria-live="polite">Looking for John AI on this Wi-Fi…</p>
+      <ul id="found" aria-label="John AI on this Wi-Fi"></ul>
+      <div class="actions">
+        <button id="retry" type="button" hidden>Retry</button>
+        <button id="pair" type="button">Pair with QR</button>
+      </div>
+    </main>
+    <div id="scanbar" hidden>
+      <p>Point the camera at the QR code on the computer.</p>
+      <button id="cancel-scan" type="button">Cancel</button>
+    </div>
+    <!-- vendor/capacitor.js is copied from @capacitor/core by `npm run sync` -->
+    <script src="vendor/capacitor.js"></script>
+    <script src="john.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

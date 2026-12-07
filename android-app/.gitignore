@@ -1,0 +1,4 @@
+node_modules/
+# copied from @capacitor/core by `npm run sync`
+www/vendor/
+*.apk
