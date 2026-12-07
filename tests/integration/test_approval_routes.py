@@ -26,6 +26,7 @@ from starlette.testclient import TestClient
 
 from pa.actions.approvals import ApprovalService
 from pa.actions.calendar_events import calendar_create_payload
+from pa.appserver import codes as codes_module
 from pa.appserver.approve import ApprovalDeps
 from pa.appserver.auth import LoginCodes, SessionOrigin, Sessions
 from pa.appserver.codes import session_key
@@ -1126,6 +1127,18 @@ def test_an_identical_request_that_arrives_during_the_decision_waits_and_is_repe
         prop = exact(rig)
         client = rig.client()
         with_code(client, prop)
+
+        class NoBlockingWait(threading.Event):
+            def wait(self, timeout: float | None = None) -> bool:
+                raise AssertionError("a duplicate must not park a worker thread in Event.wait")
+
+        original_init = codes_module.Flight.__init__
+
+        def init(self: Any) -> None:
+            original_init(self)
+            self.done = NoBlockingWait()
+
+        monkeypatch.setattr(codes_module.Flight, "__init__", init)
         real = rig.deps.service.approve_exact_by_code
         inside, release = threading.Event(), threading.Event()
 

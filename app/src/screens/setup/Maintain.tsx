@@ -228,7 +228,7 @@ export function ServiceSetup() {
  */
 export function UpdateSetup() {
   const { t } = useI18n()
-  const resource = useResource<UpdateState>("/setup/update", false)
+  const resource = useResource<UpdateState>("/setup/update", null)
   const [held, setHeld] = useState<string | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const update = async () => {

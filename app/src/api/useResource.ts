@@ -30,12 +30,12 @@ export function refreshAll(): void {
 }
 
 /**
- * Reads one route and re-reads it every 5 s while the tab is visible (stops when hidden); `poll=false`
- * reads once, then only on retry or refreshAll (a route whose read costs a network call).
+ * Reads one route and re-reads it every `pollMs` (5 s) while the tab is visible (stops when hidden);
+ * `pollMs=null` reads once, then only on retry or refreshAll (a route whose read costs a network call).
  * One read of a route is in flight at a time: a slow answer is waited for, never overlapped by the
  * next tick. A forced re-read (retry, refresh) starts a new one and drops the older answer.
  */
-export function useResource<T>(path: string | null, poll = true): Resource<T> {
+export function useResource<T>(path: string | null, pollMs: number | null = POLL_MS): Resource<T> {
   const [held, setHeld] = useState<Held<T>>({ path, data: null, error: null })
   const alive = useRef(0)
   const inflight = useRef<number | null>(null)
@@ -84,8 +84,8 @@ export function useResource<T>(path: string | null, poll = true): Resource<T> {
     const tick = () => {
       if (document.visibilityState === "visible") void load()
     }
-    const timer = poll ? window.setInterval(tick, POLL_MS) : 0
-    if (poll) document.addEventListener("visibilitychange", tick)
+    const timer = pollMs === null ? 0 : window.setInterval(tick, pollMs)
+    if (pollMs !== null) document.addEventListener("visibilitychange", tick)
     listeners.add(force)
     return () => {
       alive.current += 1
@@ -94,7 +94,7 @@ export function useResource<T>(path: string | null, poll = true): Resource<T> {
       document.removeEventListener("visibilitychange", tick)
       listeners.delete(force)
     }
-  }, [path, poll, load, force])
+  }, [path, load, force, pollMs])
 
   const mine = held.path === path
   const data = mine ? held.data : null
