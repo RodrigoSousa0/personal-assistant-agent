@@ -219,6 +219,8 @@ class FakePorts:
 
     def update_apply(self, emit: Callable[[str], None]) -> dict[str, object]:
         self._note("update_apply")
+        if self.gate is not None:
+            self.gate.wait(5)
         return {"ok": True, "updated": True}
 
     def memory_export(self) -> str:
@@ -823,6 +825,48 @@ def test_the_update_is_confirmed_and_then_a_job(srig: SRig) -> None:
         time.sleep(0.05)
     assert again is not None and again.status_code == 202
     assert len(srig.ports.called("update_apply")) == 1
+
+
+def _run_update(srig: SRig, client: Any) -> None:
+    item_id = client.post(f"{S}/update").json()["confirmation_id"]
+    assert decide(client, item_id).json()["outcome"] == "done"
+    for _ in range(100):  # the job thread has taken the port call
+        if srig.ports.called("update_apply"):
+            return
+        time.sleep(0.05)
+
+
+def test_a_check_during_a_running_update_does_not_run_git(srig: SRig) -> None:
+    client = srig.client()
+    client.get(f"{S}/update")  # one check, so there is a last known answer
+    srig.ports.gate = threading.Event()
+    _run_update(srig, client)
+    checks = len(srig.ports.called("update_check"))
+    during = client.get(f"{S}/update")
+    assert len(srig.ports.called("update_check")) == checks  # git was not asked again
+    assert during.json() == {"schema": 1, "current": "a1b2c3d", "available": "b2c3d4e"}
+    srig.ports.gate.set()
+
+
+def test_a_check_during_a_running_update_without_an_earlier_answer_is_busy(srig: SRig) -> None:
+    client = srig.client()
+    srig.ports.gate = threading.Event()
+    _run_update(srig, client)
+    assert reason(client.get(f"{S}/update")) == (409, "job_running")
+    srig.ports.gate.set()
+
+
+def test_the_restart_is_refused_after_a_successful_update_only(srig: SRig) -> None:
+    client = srig.client()
+    assert client.post(f"{S}/restart").status_code == 202  # no update yet: held as before
+    _run_update(srig, client)
+    for _ in range(100):  # the job settles
+        if not srig.setup.jobs.running():
+            break
+        time.sleep(0.05)
+    refused = client.post(f"{S}/restart")
+    assert reason(refused) == (409, "setup_failed")
+    assert "john run" in refused.json()["error"]["message"]
 
 
 def test_a_declined_expired_or_needless_update_never_runs(srig: SRig) -> None:
