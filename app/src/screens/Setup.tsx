@@ -32,7 +32,7 @@ import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { useLayout } from "@/lib/layout"
 import { hrefFor, useRoute } from "@/lib/route"
-import { card, muted, strong, Tile } from "@/phone/ui"
+import { card, Fold, List as KitList, muted, Note, Row as KitRow, Section, strong, Tile, toneText } from "@/phone/ui"
 import { BrowserSetup } from "./setup/Browser"
 import { GoogleSetup, TelegramSetup, WhatsAppChats, WhatsAppPair } from "./setup/Connect"
 import { KeysSetup, McpSetup } from "./setup/Keys"
@@ -272,9 +272,78 @@ function SitesRow() {
   )
 }
 
+/** The Setup hub on a phone, on the kit: the four essentials, then the sites row and Advanced. */
+function PhoneHub({ resource }: { resource: ReturnType<typeof useResource<Onboarding>> }) {
+  const { t } = useI18n()
+  const mode = useApp().me.data?.mode
+  const back = (
+    <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2">
+      <ArrowLeft aria-hidden="true" />
+      {t("more")}
+    </a>
+  )
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-1">
+        {back}
+        <PageTitle>{t("setupTitle")}</PageTitle>
+        <p className={`text-[14px] ${muted}`}>{t("setupHubHint")}</p>
+      </div>
+      <DataView resource={resource} skeletonRows={4}>
+        {(data) => {
+          const rows = shownEssentials(mode)
+          const states = essentialStates(data, mode)
+          const left = essentialsLeft(data, mode)
+          return (
+            <div data-testid="setup-essentials">
+              <Section title={left === 0 ? t("setupAllDone") : t(left === 1 ? "setupStepsLeftOne" : "setupStepsLeft", { n: left })}>
+                <KitList>
+                  {rows.map(({ part, title, hint, icon }, index) => {
+                    const state = states[index] ?? null
+                    return (
+                      <KitRow
+                        key={part}
+                        href={setupHref(part)}
+                        icon={state === "done" ? CircleCheck : icon}
+                        tone={state === "done" ? "positive" : state === "todo" ? "warning" : "neutral"}
+                        title={t(title)}
+                        subtitle={t(hint)}
+                        trailing={state ? <span className={`shrink-0 text-[13px] font-medium ${toneText[stateTone[state] ?? "neutral"]}`}>{t(stateKey[state])}</span> : null}
+                      />
+                    )
+                  })}
+                </KitList>
+                {mode === "fixture" ? <p className={`px-1 text-[13px] ${muted}`}>{t("setupFixtureGoogle")}</p> : null}
+              </Section>
+            </div>
+          )
+        }}
+      </DataView>
+      <KitList label={t("setupBrowser")}>
+        <KitRow href={setupHref("browser")} icon={Globe} title={t("setupBrowser")} subtitle={t("setupBrowserShort")} />
+      </KitList>
+      <Section title={t("setupGroupAdvanced")}>
+        <p className={`-mt-1 px-1 text-[13px] ${muted}`}>{t("setupAdvancedHint")}</p>
+        <KitList label={t("setupAdvancedList")}>
+          {advanced.map(({ part, title, hint, icon }) => (
+            <KitRow key={part} href={setupHref(part)} icon={icon} title={t(title)} subtitle={t(hint)} />
+          ))}
+        </KitList>
+      </Section>
+      <RemoteCard />
+      {resource.data ? (
+        <Fold label={t("setupAllSteps")}>
+          <AllSteps data={resource.data} />
+        </Fold>
+      ) : null}
+    </div>
+  )
+}
+
 function Hub() {
   const { t } = useI18n()
   const resource = useResource<Onboarding>("/setup/onboarding")
+  if (useLayout() === "phone") return <PhoneHub resource={resource} />
   return (
     <>
       <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">
@@ -296,6 +365,21 @@ function Hub() {
  * do it. */
 export function ComputerOnly({ title }: { title: string }) {
   const { t } = useI18n()
+  if (useLayout() === "phone")
+    return (
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-1">
+          <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2">
+            <ArrowLeft aria-hidden="true" />
+            {t("more")}
+          </a>
+          <PageTitle>{title}</PageTitle>
+        </div>
+        <Note icon={Wrench} role="status">
+          {t("setupDesktopOnly")}
+        </Note>
+      </div>
+    )
   return (
     <>
       <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">

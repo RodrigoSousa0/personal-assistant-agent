@@ -4,6 +4,8 @@ import { displayCode } from "@/api/harness"
 import type { CodeAnswer } from "@/api/types"
 import { useI18n } from "@/i18n"
 import { useCountdown } from "@/lib/useNow"
+import { useLayout } from "@/lib/layout"
+import * as kit from "@/phone/ui"
 
 const LENGTH = 6
 
@@ -49,6 +51,7 @@ export function CodeInput(props: {
 }
 
 function Issued({ issued, onGet, disabled }: { issued: CodeAnswer; onGet: () => void; disabled: boolean }) {
+  const phone = useLayout() === "phone"
   const { t } = useI18n()
   const left = useCountdown(issued.expires_at)
   return (
@@ -66,7 +69,7 @@ function Issued({ issued, onGet, disabled }: { issued: CodeAnswer; onGet: () => 
         <p className={`hy-meta ${left.expired ? "text-warning" : ""}`} role="status">
           {left.expired ? t("codeExpired") : t("codeTwoMinutes")}
         </p>
-        <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 md:min-h-8" disabled={disabled} onClick={onGet}>
+        <button type="button" className={phone ? kit.btn.secondary : "hy-btn hy-btn--ghost hy-btn--sm min-h-12 md:min-h-8"} disabled={disabled} onClick={onGet}>
           <RefreshCw aria-hidden="true" />
           {t("getNewCode")}
         </button>
@@ -89,11 +92,12 @@ export function CodeStep(props: {
   describedBy?: string
   invalid?: boolean
 }) {
+  const phone = useLayout() === "phone"
   const { t } = useI18n()
   return (
     <div className="hy-stack gap-3">
       {props.issued === null ? (
-        <button type="button" className="hy-btn min-h-12 w-fit md:min-h-10" disabled={props.disabled || props.busy} onClick={props.onGet}>
+        <button type="button" className={phone ? kit.btn.secondary : "hy-btn min-h-12 w-fit md:min-h-10"} disabled={props.disabled || props.busy} onClick={props.onGet}>
           <KeyRound aria-hidden="true" />
           {t("getCode")}
         </button>

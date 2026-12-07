@@ -19,6 +19,7 @@ import { HoldButton } from "./HoldButton"
 import { AnswerBy, Details, Sheet } from "./ui"
 import { PreviewParts } from "./PreviewParts"
 import { Waiting } from "./Waiting"
+import * as kit from "@/phone/ui"
 
 interface Issued {
   answer: CodeAnswer
@@ -42,6 +43,7 @@ const ENDED = new Set(["already_decided", "superseded_or_decided"])
  * accent-filled button, and it waits for all six characters with the reason written under it.
  */
 export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDecided?: () => void }) {
+  const narrow = useLayout() === "phone"
   const { t } = useI18n()
   const { lan } = useApp()
   const toasts = useToasts()
@@ -228,11 +230,11 @@ export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDeci
           )}
           <div className="hy-row gap-2">
             {phone ? null : (
-              <button type="button" className="hy-btn hy-btn--primary min-h-12 min-w-20 md:min-h-10" disabled={busy} onClick={yes}>
+              <button type="button" className={narrow ? `${kit.btn.primary} min-w-20 flex-1` : "hy-btn hy-btn--primary min-h-12 min-w-20 md:min-h-10"} disabled={busy} onClick={yes}>
                 {t("yes")}
               </button>
             )}
-            <button type="button" className="hy-btn min-h-12 min-w-20 md:min-h-10" disabled={busy} onClick={() => void denyIt()}>
+            <button type="button" className={narrow ? `${kit.btn.secondary} min-w-20 flex-1` : "hy-btn min-h-12 min-w-20 md:min-h-10"} disabled={busy} onClick={() => void denyIt()}>
               {t("no")}
             </button>
           </div>

@@ -9,6 +9,9 @@ import { ConfirmationCard } from "@/components/ConfirmationCard"
 import { PageTitle } from "@/components/ui"
 import { useI18n, type T } from "@/i18n"
 import { hrefFor } from "@/lib/route"
+import { useLayout } from "@/lib/layout"
+import * as kit from "@/phone/ui"
+import { muted, Note, Panel as KitPanel } from "@/phone/ui"
 
 export const setupHref = (part?: string): string => (part ? `${hrefFor("more", "setup")}/${part}` : hrefFor("more", "setup"))
 
@@ -27,7 +30,14 @@ export function problemText(t: T, error: ApiError): string {
 export function Problem({ error, text }: { error?: ApiError | null; text?: string | null }) {
   const { t } = useI18n()
   const line = text ?? (error ? problemText(t, error) : null)
+  const phone = useLayout() === "phone"
   if (!line) return null
+  if (phone)
+    return (
+      <Note icon={TriangleAlert} tone="warning" role="alert">
+        {line}
+      </Note>
+    )
   return (
     <p className="hy-banner hy-banner--warning" role="alert">
       <TriangleAlert aria-hidden="true" />
@@ -37,8 +47,9 @@ export function Problem({ error, text }: { error?: ApiError | null; text?: strin
 }
 
 export function Done({ children }: { children: ReactNode }) {
+  const phone = useLayout() === "phone"
   return (
-    <p className="hy-secondary flex items-center gap-2 text-ink" role="status">
+    <p className={phone ? "flex items-center gap-2 text-[14px] font-medium text-zinc-900 dark:text-zinc-100" : "hy-secondary flex items-center gap-2 text-ink"} role="status">
       <Check aria-hidden="true" className="size-4 shrink-0 text-positive" />
       {children}
     </p>
@@ -48,12 +59,27 @@ export function Done({ children }: { children: ReactNode }) {
 /** The page frame every setup screen shares: back to the Setup hub, the title, one hint line. */
 export function SetupPage(props: { title: string; hint?: string; children: ReactNode }) {
   const { t } = useI18n()
+  const back = (
+    <a href={setupHref()} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">
+      <ArrowLeft aria-hidden="true" />
+      {t("setupTitle")}
+    </a>
+  )
+  // A phone: the kit's pushed page, its groups 24px apart.
+  if (useLayout() === "phone")
+    return (
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-1">
+          {back}
+          <PageTitle>{props.title}</PageTitle>
+          {props.hint ? <p className={`text-[14px] ${muted}`}>{props.hint}</p> : null}
+        </div>
+        {props.children}
+      </div>
+    )
   return (
     <>
-      <a href={setupHref()} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">
-        <ArrowLeft aria-hidden="true" />
-        {t("setupTitle")}
-      </a>
+      {back}
       <PageTitle>{props.title}</PageTitle>
       {props.hint ? <p className="hy-secondary -mt-2 max-w-[60ch]">{props.hint}</p> : null}
       {props.children}
@@ -62,6 +88,7 @@ export function SetupPage(props: { title: string; hint?: string; children: React
 }
 
 export function Panel(props: { label: string; children: ReactNode; testId?: string }) {
+  if (useLayout() === "phone") return <KitPanel label={props.label} testId={props.testId}>{props.children}</KitPanel>
   return (
     <section className="hy-glass hy-glass--card hy-stack max-w-3xl gap-4 p-4 md:p-5" aria-label={props.label} data-testid={props.testId}>
       {props.children}
@@ -165,6 +192,7 @@ export function SecretField(props: { name: SecretName; label: string; hint?: str
   const [held, setHeld] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ApiError | null>(null)
+  const phone = useLayout() === "phone"
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -189,12 +217,12 @@ export function SecretField(props: { name: SecretName; label: string; hint?: str
   }
 
   return (
-    <form className="hy-field" onSubmit={(event) => void submit(event)} data-testid={`secret-${props.name}`}>
-      <label className="hy-field__label" htmlFor={id}>
+    <form className={phone ? "flex flex-col gap-1.5" : "hy-field"} onSubmit={(event) => void submit(event)} data-testid={`secret-${props.name}`}>
+      <label className={phone ? kit.label : "hy-field__label"} htmlFor={id}>
         {props.label}
       </label>
       {props.hint ? (
-        <p className="hy-field__help" id={hintId}>
+        <p className={phone ? `text-[13px] ${muted}` : "hy-field__help"} id={hintId}>
           {props.hint}
         </p>
       ) : null}
@@ -203,13 +231,13 @@ export function SecretField(props: { name: SecretName; label: string; hint?: str
           ref={field}
           id={id}
           type="password"
-          className="hy-input min-w-0 flex-1 basis-56"
+          className={phone ? `${kit.input} flex-1 basis-48` : "hy-input min-w-0 flex-1 basis-56"}
           autoComplete="off"
           spellCheck={false}
           aria-describedby={props.hint ? hintId : undefined}
           onChange={() => setStored(false)}
         />
-        <button type="submit" className="hy-btn hy-btn--primary min-h-12 md:min-h-10" disabled={busy}>
+        <button type="submit" className={phone ? kit.btn.primary : "hy-btn hy-btn--primary min-h-12 md:min-h-10"} disabled={busy}>
           {t("setupStore")}
         </button>
       </div>

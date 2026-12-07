@@ -6,7 +6,9 @@ import type { Source } from "@/api/types"
 import { connectionChoices, toolLine, tryLine } from "@/api/toolLines"
 import { useI18n } from "@/i18n"
 import { useToasts } from "@/state/toasts"
-import { btn, HeldCard, ReplyText, ToolForm, ToolSection, Unavailable, useToolLine } from "./tools/parts"
+import { useLayout } from "@/lib/layout"
+import * as kit from "@/phone/ui"
+import { HeldCard, ReplyText, ToolForm, ToolSection, Unavailable, useToolBtn, useToolLine } from "./tools/parts"
 
 type Verb = "pause" | "resume"
 
@@ -17,6 +19,8 @@ type Verb = "pause" | "resume"
  * connection it could act on), shows those names as choices and sends the chosen one's own line.
  */
 export function SourceControls({ sources }: { sources: Source[] }) {
+  const btn = useToolBtn()
+  const chip = useLayout() === "phone" ? kit.btn.chip : "hy-chip min-h-12 md:min-h-8"
   const { t, language } = useI18n()
   const toasts = useToasts()
   const line = useToolLine()
@@ -62,7 +66,7 @@ export function SourceControls({ sources }: { sources: Source[] }) {
               <p className="hy-meta">{t("srcWhich")}</p>
               <div className="hy-row gap-2">
                 {choices.list.map((c) => (
-                  <button key={c.id} type="button" className="hy-chip min-h-12 md:min-h-8" disabled={line.off} onClick={() => choose(choices.verb, c.id)}>
+                  <button key={c.id} type="button" className={chip} disabled={line.off} onClick={() => choose(choices.verb, c.id)}>
                     {c.label}
                   </button>
                 ))}

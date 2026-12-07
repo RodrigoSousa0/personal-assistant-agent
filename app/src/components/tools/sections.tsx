@@ -4,7 +4,7 @@ import { toolLine, tryLine } from "@/api/toolLines"
 import { Switch } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { skillName } from "@/lib/labels"
-import { btn, HeldCard, ReplyText, ToolForm, ToolSection, Unavailable, useToolLine } from "./parts"
+import { HeldCard, ReplyText, ToolForm, ToolSection, Unavailable, useToolBtn, useToolLine } from "./parts"
 
 // Skills read from /memory (it already carries name and state). Workflows, sites and MCP servers
 // have no read route: their list is the router's reply to `/workflows`, `/sites` and `/mcp`, shown
@@ -90,6 +90,7 @@ export function SkillsSection({ skills, learning }: { skills: Memory["skills"]; 
 }
 
 export function WorkflowsSection() {
+  const btn = useToolBtn()
   const { t } = useI18n()
   const line = useToolLine()
   const archivedId = useId()
@@ -136,6 +137,7 @@ export function WorkflowsSection() {
 }
 
 export function SitesSection() {
+  const btn = useToolBtn()
   const { t } = useI18n()
   const line = useToolLine()
   if (line.lan || line.waiting) {
@@ -179,6 +181,7 @@ export function SitesSection() {
 }
 
 export function McpSection() {
+  const btn = useToolBtn()
   const { t } = useI18n()
   const line = useToolLine()
   if (line.lan || line.waiting) {

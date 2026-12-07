@@ -1,6 +1,7 @@
 import {
   Activity as ActivityIcon,
   ArrowLeft,
+  CircleCheck,
   ChevronRight,
   Copy,
   Cpu,
@@ -38,7 +39,7 @@ import { SourceControls } from "@/components/SourceControls"
 import { DevicesScreen } from "./Devices"
 import { ToolsScreen } from "./Tools"
 import { ComputerOnly, essentialsLeft, SetupScreen } from "./Setup"
-import { card, List as KitList, muted, Page, Row as KitRow, Section, strong, Tag } from "@/phone/ui"
+import { btn, card, divide, Empty, Fold, KV, List as KitList, muted, Note, Page, Row as KitRow, Section, Segmented, Setting, strong, Switch, Tag, toneText } from "@/phone/ui"
 
 const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
   { sub: "status", title: "moreStatus", hint: "moreStatusHint", icon: ActivityIcon },
@@ -672,9 +673,327 @@ function AboutScreen() {
   )
 }
 
+
+// ------------------------------------------------------------------ phone sub-pages, on the kit
+
+const sourceTone = { ok: "positive", paused: "neutral", failing: "danger", off: "neutral" } as const
+const segColour = { ok: "bg-emerald-500", paused: "bg-zinc-400 dark:bg-zinc-500", failing: "bg-red-500", off: "bg-zinc-200 dark:bg-zinc-700" } as const
+
+/** A phone's pushed page: the way back, its large title, then its groups 24px apart. */
+function Sub(props: { title: string; intro?: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-1">
+        <Back />
+        <PageTitle>{props.title}</PageTitle>
+        {props.intro ? <p className={`text-[14px] ${muted}`}>{props.intro}</p> : null}
+      </div>
+      {props.children}
+    </div>
+  )
+}
+
+/** Fix steps are literal commands: folded away, each with Copy where the browser allows it. */
+function FixSteps({ fix }: { fix: { command: string | null; note: string | null }[] }) {
+  const { t } = useI18n()
+  return (
+    <div className="mt-1">
+      <p className={`text-[13px] ${muted}`}>{t("fixOnComputer")}</p>
+      <Fold label={t("details")}>
+        <div className="flex flex-col gap-1.5">
+          {fix.map((f, i) => (
+            <span key={i} className={`flex flex-wrap items-center gap-2 text-[13px] ${strong}`}>
+              {f.command ? (
+                <code className="jc-code" translate="no">
+                  {f.command}
+                </code>
+              ) : null}
+              {f.command ? <CopyButton text={f.command} /> : null}
+              {f.note ? <span>{f.note}</span> : null}
+            </span>
+          ))}
+        </div>
+      </Fold>
+    </div>
+  )
+}
+
+function PhoneStatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
+  const { t } = useI18n()
+  if (rows.length === 0) return null
+  return (
+    <Section title={title} count={rows.length}>
+      <KitList label={title}>
+        {rows.map((row, index) => {
+          const area = lookup(areaKeys, row.area)
+          const code = lookup(codeKeys, row.code)
+          return (
+            <KitRow
+              key={`${row.area}-${row.code}-${index}`}
+              icon={TriangleAlert}
+              tone="warning"
+              title={area ? t(area) : row.area}
+              subtitle={code ? t(code) : row.code}
+              after={row.fix.length > 0 ? <div className="-mt-1 pr-3.5 pb-3 pl-[58px]"><FixSteps fix={row.fix} /></div> : null}
+            />
+          )
+        })}
+      </KitList>
+    </Section>
+  )
+}
+
+function PhoneStatus() {
+  const { t, language, zone } = useI18n()
+  const resource = useResource<Status>("/status")
+  return (
+    <Sub title={t("statusTitle")}>
+      <DataView resource={resource}>
+        {(data) => (
+          <div className="flex flex-col gap-6">
+            <div data-testid="verdict">
+              <Note icon={data.verdict === "ok" ? CircleCheck : TriangleAlert} tone={data.verdict === "ok" ? "positive" : data.verdict === "decisions" ? "warning" : "danger"}>
+                <span className="font-medium">{t(data.verdict === "ok" ? "verdictOk" : data.verdict === "decisions" ? "verdictDecisions" : "verdictAttention")}</span>
+              </Note>
+            </div>
+            <KV
+              label={t("statusTitle")}
+              rows={[
+                { label: t("status"), value: data.runtime.state === "running" ? t("runStateRunning") : t("runStateOther") },
+                { label: t("lastActive"), value: data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive") },
+                ...Object.entries(data.tasks).map(([name, count]) => ({ label: t(lookup(taskCountKeys, name) ?? "countOther"), value: count })),
+              ]}
+            />
+            <PhoneStatusRows rows={data.problems} title={t("statusProblems")} />
+            <PhoneStatusRows rows={data.decisions} title={t("statusDecisions")} />
+            {data.evidence ? (
+              <div data-testid="tested">
+                <Section title={t("testedTitle")}>
+                  {data.evidence.state !== "ok" ? (
+                    <p className={`px-1 text-[14px] ${muted}`}>{t(data.evidence.state === "not_run" ? "testedNotRun" : "testedUnavailable")}</p>
+                  ) : (
+                    <>
+                      <p className={`px-1 text-[13px] ${muted}`}>
+                        {t("testedOn", { date: formatDay(data.evidence.run_date, zone, language), runs: data.evidence.runs, model: data.evidence.model })}
+                      </p>
+                      {data.evidence.conditions.map((c) => (
+                        <KV
+                          key={c.condition}
+                          label={c.condition}
+                          rows={[
+                            { label: c.condition, value: t("testedRuns", { valid: c.valid, executed: c.executed }) },
+                            { label: t("testedPrecision"), value: fractionText(t, c.detection_precision) },
+                            { label: t("testedRecall"), value: fractionText(t, c.primary_recall) },
+                            { label: t("testedPolicy"), value: fractionText(t, c.policy_valid_success) },
+                            { label: t("testedNoAction"), value: fractionText(t, c.no_action_correctness) },
+                          ]}
+                        />
+                      ))}
+                    </>
+                  )}
+                </Section>
+              </div>
+            ) : null}
+            <Waiting feature="checks" />
+          </div>
+        )}
+      </DataView>
+    </Sub>
+  )
+}
+
+function PhoneSources() {
+  const { t, language, zone } = useI18n()
+  const { sources: resource } = useApp()
+  return (
+    <Sub title={t("moreSources")}>
+      <DataView
+        resource={resource}
+        isEmpty={(d) => d.sources.length === 0}
+        empty={
+          <Empty icon={Plug} title={t("sourcesEmptyTitle")} body={t("sourcesEmptyBody")}>
+            <code className="jc-code" translate="no">
+              john connect
+            </code>
+          </Empty>
+        }
+      >
+        {(data) => {
+          const ok = data.sources.filter((x) => x.state === "ok").length
+          const failing = data.sources.filter((x) => x.state === "failing").length
+          const sorted = [...data.sources].sort((a, b) => stateOrder.indexOf(a.state) - stateOrder.indexOf(b.state))
+          return (
+            <div className="flex flex-col gap-6">
+              <section className={`${card} flex flex-col gap-3 p-4`} aria-label={t("moreSources")} data-testid="source-health">
+                <p className={`text-[15px] font-medium ${strong}`}>{t("sourcesSummary", { ok, total: data.sources.length })}</p>
+                <div className="flex h-2 gap-1" aria-hidden="true">
+                  {sorted.map((x, i) => (
+                    <motion.span
+                      key={`${x.name}:${x.state}`}
+                      className={`flex-1 rounded-full ${segColour[x.state]}`}
+                      initial={{ opacity: 0, scaleY: 0.4 }}
+                      animate={{ opacity: 1, scaleY: 1 }}
+                      transition={{ duration: dur.base, ease: ease.out, delay: Math.min(i, 6) * dur.stagger }}
+                    />
+                  ))}
+                </div>
+                <ul className={`flex flex-wrap gap-x-4 gap-y-1 text-[13px] ${muted}`}>
+                  {stateOrder.map((state) => {
+                    const n = data.sources.filter((x) => x.state === state).length
+                    return n === 0 ? null : (
+                      <li key={state} className="flex items-center gap-1.5">
+                        <span className={`size-2 rounded-full ${segColour[state]}`} aria-hidden="true" />
+                        {`${t(sourceKeys[state])} · ${n}`}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </section>
+              {failing > 0 ? (
+                <Note icon={TriangleAlert} tone="warning" role="status">
+                  {t(failing === 1 ? "sourcesProblem" : "sourcesProblems", { n: failing })}. {t(failing === 1 ? "blindSpot" : "blindSpotMany")}
+                </Note>
+              ) : null}
+              <KitList label={t("moreSources")}>
+                {data.sources.map((x) => (
+                  <KitRow
+                    key={x.name}
+                    icon={x.state === "failing" ? TriangleAlert : Plug}
+                    tone={x.state === "failing" ? "danger" : "neutral"}
+                    title={x.name}
+                    subtitle={
+                      <>
+                        {x.last_sync_at ? t("lastRead", { when: formatInstant(x.last_sync_at, zone, language) }) : t("neverRead")}
+                        {x.problem ? <span className={`block ${strong}`}>{x.problem}</span> : null}
+                      </>
+                    }
+                    trailing={<span className={`shrink-0 text-[13px] font-medium ${toneText[sourceTone[x.state]]}`}>{t(sourceKeys[x.state])}</span>}
+                    after={x.fix ? <div className="-mt-1 pr-3.5 pb-3 pl-[58px]"><FixSteps fix={[{ command: x.fix, note: null }]} /></div> : null}
+                  />
+                ))}
+              </KitList>
+              <SourceControls sources={data.sources} />
+            </div>
+          )
+        }}
+      </DataView>
+    </Sub>
+  )
+}
+
+function PhoneSettings() {
+  const { t } = useI18n()
+  const { theme, setTheme, solid, setSolid, signOut } = useApp()
+  return (
+    <Sub title={t("settingsTitle")}>
+      <Section title={t("theme")}>
+        <Segmented
+          label={t("theme")}
+          value={theme}
+          onChange={setTheme}
+          options={[
+            { value: "dusk", label: t("themeDusk"), icon: Moon },
+            { value: "day", label: t("themeDay"), icon: Sun },
+          ]}
+        />
+      </Section>
+      <div className={`${card} ${divide} overflow-hidden`}>
+        <Setting id="set-solid" title={t("solidSurfaces")} hint={t("solidHint")}>
+          <Switch id="set-solid-switch" checked={solid} onChange={setSolid} labelledBy="set-solid" />
+        </Setting>
+      </div>
+      <Section title={t("signOut")}>
+        <p className={`px-1 text-[13px] ${muted}`}>{t("signOutHint")}</p>
+        <button type="button" className={`${btn.danger} w-full`} onClick={() => void signOut(false)}>
+          {t("signOut")}
+        </button>
+      </Section>
+    </Sub>
+  )
+}
+
+function PhoneAbout() {
+  const { t } = useI18n()
+  const { me } = useApp()
+  return (
+    <Sub title={t("aboutTitle")}>
+      <DataView resource={me} skeletonRows={1}>
+        {(data) => (
+          <div className="flex flex-col gap-3">
+            <KV
+              label={t("aboutTitle")}
+              rows={[
+                { label: t("appName"), value: `${t("version")} ${data.app_version}` },
+                { label: t("build"), value: data.build },
+                { label: t("status"), value: data.run_state === "running" ? t("runStateRunning") : t("runStateOther") },
+                { label: t("runsOn"), value: whereRan(t, data.provider, data.origin === "lan") },
+                { label: t("zone"), value: data.zone },
+              ]}
+            />
+            <p className={`px-1 text-[13px] ${muted}`}>{t("chHistoryNote")}</p>
+            {data.minimal_replies ? <p className={`px-1 text-[13px] ${muted}`}>{t("hiddenNote")}</p> : null}
+          </div>
+        )}
+      </DataView>
+    </Sub>
+  )
+}
+
+function PhoneBrowser() {
+  const { t } = useI18n()
+  const { signOut } = useApp()
+  const keeps: Key[] = ["keepsSignIn", "keepsTheme", "keepsSolid", "keepsPlace", "keepsRail"]
+  return (
+    <Sub title={t("browserTitle")}>
+      <Section title={t("browserKeeps")}>
+        <KitList label={t("browserKeeps")}>
+          {keeps.map((key) => (
+            <KitRow key={key} title={t(key)} />
+          ))}
+        </KitList>
+        <p className={`px-1 text-[13px] ${muted}`}>{t("browserNothing")}</p>
+      </Section>
+      <Section title={t("signOutClear")}>
+        <p className={`px-1 text-[13px] ${muted}`}>
+          {t("browserForget")}{" "}
+          <code className="jc-code" translate="no">
+            /forget chat
+          </code>
+        </p>
+        <button type="button" className={`${btn.danger} w-full`} onClick={() => void signOut(true)}>
+          {t("signOutClear")}
+        </button>
+      </Section>
+    </Sub>
+  )
+}
+
+function PhoneAgents() {
+  const { t } = useI18n()
+  const resource = useResource<Agents>("/agents")
+  return (
+    <Sub title={t("agentsTitle")} intro={t("activityHint")}>
+      <DataView resource={resource} isEmpty={(d) => d.runs.length === 0} empty={<Empty icon={Cpu} title={t("agentsEmptyTitle")} body={t("agentsEmptyBody")} />}>
+        {(data) => (
+          <section className={`${card} overflow-hidden`} aria-label={t("agentsTitle")} data-testid="activity">
+            <ActivityList data={data} />
+          </section>
+        )}
+      </DataView>
+    </Sub>
+  )
+}
+
 export function MoreScreen({ sub }: { sub: MoreSub | null }) {
   const { t } = useI18n()
   const loopback = useLoopback()
+  const phone = useLayout() === "phone"
+  if (phone && sub === "status") return <PhoneStatus />
+  if (phone && sub === "sources") return <PhoneSources />
+  if (phone && sub === "settings") return <PhoneSettings />
+  if (phone && sub === "about") return <PhoneAbout />
+  if (phone && sub === "browser") return <PhoneBrowser />
+  if (phone && sub === "agents") return <PhoneAgents />
   if (sub === "devices") return loopback ? <DevicesScreen back={<Back />} /> : <ComputerOnly title={t("moreDevices")} />
   if (sub === "setup") return <SetupScreen />
   if (sub === "status") return <StatusScreen />

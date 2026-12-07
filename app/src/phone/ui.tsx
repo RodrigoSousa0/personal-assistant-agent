@@ -23,9 +23,17 @@ export const btn = {
     "inline-flex h-11 items-center justify-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[14px] font-medium text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.14),0_1px_2px_rgb(0_0_0/0.16)] transition-transform duration-100 active:scale-[0.98] disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900",
   secondary:
     "inline-flex h-11 items-center justify-center gap-1.5 rounded-full bg-zinc-100 px-4 text-[14px] font-medium text-zinc-900 transition-transform duration-100 active:scale-[0.98] disabled:opacity-40 dark:bg-zinc-800 dark:text-zinc-100",
+  /** Something that cannot be taken back: the secondary pill with the danger colour on its words. */
+  danger:
+    "inline-flex h-11 items-center justify-center gap-1.5 rounded-full bg-red-50 px-4 text-[14px] font-medium text-red-600 transition-transform duration-100 active:scale-[0.98] disabled:opacity-40 dark:bg-red-500/10 dark:text-red-400",
   /** A choice among several: outlined, filled while pressed. */
   chip: "inline-flex h-11 items-center rounded-full px-4 text-[14px] font-medium text-zinc-700 ring-1 ring-black/[0.08] transition-colors disabled:opacity-40 aria-pressed:bg-zinc-900 aria-pressed:text-white aria-pressed:ring-transparent dark:text-zinc-300 dark:ring-white/[0.1] dark:aria-pressed:bg-zinc-100 dark:aria-pressed:text-zinc-900",
 }
+
+/** A text field: the search field's shape without its icon. */
+export const input =
+  "h-11 w-full min-w-0 rounded-xl bg-zinc-100 px-3.5 text-[15px] text-zinc-900 placeholder:text-zinc-400 outline-none ring-1 ring-transparent transition-shadow focus:ring-zinc-300 dark:bg-zinc-900 dark:text-zinc-100 dark:ring-white/[0.06] dark:focus:ring-zinc-600"
+export const label = "text-[13px] font-medium text-zinc-500 dark:text-zinc-400"
 
 const tiles: Record<Tone, string> = {
   neutral: "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300",
@@ -322,5 +330,75 @@ export function Fold(props: { label: string; children: ReactNode }) {
         </div>
       ) : null}
     </div>
+  )
+}
+
+/** A grouped table of label and value pairs, iOS-settings style: label left, value right. */
+export function KV(props: { rows: { label: ReactNode; value: ReactNode }[]; label?: string }) {
+  return (
+    <dl className={`${card} ${divide} overflow-hidden`} aria-label={props.label}>
+      {props.rows.map((row, i) => (
+        <div key={i} className="flex min-h-11 items-baseline justify-between gap-4 px-3.5 py-2.5">
+          <dt className={`shrink-0 text-[14px] ${muted}`}>{row.label}</dt>
+          <dd className={`min-w-0 text-right text-[14px] font-medium tabular-nums break-words ${strong}`}>{row.value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/** KokonutUI inline alert: a tinted tile and a sentence, in a card; never a coloured band. */
+export function Note(props: { icon: LucideIcon; tone?: Tone; children: ReactNode; role?: "status" | "alert" }) {
+  return (
+    <div className={`${card} flex items-start gap-3 p-3.5`} role={props.role}>
+      <Tile icon={props.icon} tone={props.tone ?? "neutral"} />
+      <div className={`min-w-0 flex-1 pt-1 text-[14px] leading-snug ${strong}`}>{props.children}</div>
+    </div>
+  )
+}
+
+/** An on/off switch: a real button with role switch, sized for a thumb. */
+export function Switch(props: { id?: string; checked: boolean; onChange: (on: boolean) => void; labelledBy?: string }) {
+  return (
+    <button
+      id={props.id}
+      type="button"
+      role="switch"
+      aria-checked={props.checked}
+      aria-labelledby={props.labelledBy}
+      onClick={() => props.onChange(!props.checked)}
+      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-150 ${props.checked ? "bg-zinc-900 dark:bg-zinc-100" : "bg-zinc-200 dark:bg-zinc-700"} outline-none focus-visible:ring-2 focus-visible:ring-zinc-400`}
+    >
+      <motion.span
+        aria-hidden="true"
+        className="absolute top-0.5 left-0.5 size-6 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.2)] dark:bg-zinc-900"
+        animate={{ x: props.checked ? 20 : 0 }}
+        transition={{ type: "spring", stiffness: 520, damping: 38 }}
+      />
+    </button>
+  )
+}
+
+/** One settings line inside a card: what it is, an optional hint, and its control on the right. */
+export function Setting(props: { id: string; title: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="flex min-h-14 items-center justify-between gap-4 px-3.5 py-3">
+      <div className="min-w-0">
+        <p id={props.id} className={`text-[15px] font-medium ${strong}`}>
+          {props.title}
+        </p>
+        {props.hint ? <p className={`mt-0.5 text-[13px] ${muted}`}>{props.hint}</p> : null}
+      </div>
+      {props.children}
+    </div>
+  )
+}
+
+/** A card that holds free content with the kit's padding. */
+export function Panel(props: { children: ReactNode; label?: string; testId?: string }) {
+  return (
+    <section className={`${card} flex flex-col gap-3 p-4`} aria-label={props.label} data-testid={props.testId}>
+      {props.children}
+    </section>
   )
 }

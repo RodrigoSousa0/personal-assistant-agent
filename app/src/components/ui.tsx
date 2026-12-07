@@ -8,6 +8,7 @@ import { phaseKeys } from "@/lib/phases"
 import { unreachableKey, useAwayFrom } from "@/lib/reach"
 import { useI18n } from "@/i18n"
 import { formatTime } from "@/lib/format"
+import { useLayout } from "@/lib/layout"
 import { useCountdown } from "@/lib/useNow"
 
 /** A panel's heading: an optional mark, the words and the count. The count is part of the heading's
@@ -401,6 +402,8 @@ export function Badge(props: {
 }
 
 export function PageTitle({ children }: { children: ReactNode }) {
+  // A phone's pushed page takes the kit's large title (src/phone/ui Page), not the console's.
+  if (useLayout() === "phone") return <h1 className="pt-1 text-[26px] leading-tight font-semibold tracking-tight text-balance text-zinc-900 dark:text-zinc-100">{children}</h1>
   return <h1 className="hy-display-sm px-0.5">{children}</h1>
 }
 

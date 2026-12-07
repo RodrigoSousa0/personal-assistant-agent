@@ -3,7 +3,7 @@ import { useId, useState, type KeyboardEvent } from "react"
 import { toolLine } from "@/api/toolLines"
 import { useI18n } from "@/i18n"
 import { useChat } from "@/state/chat"
-import { btn, HeldCard, ReplyText, ToolForm, useToolLine } from "./tools/parts"
+import { HeldCard, ReplyText, ToolForm, useToolBtn, useToolLine } from "./tools/parts"
 
 const chipClass = "hy-chip min-h-12 md:min-h-8"
 
@@ -14,6 +14,7 @@ const chipClass = "hy-chip min-h-12 md:min-h-8"
  * session or while the commands route is waiting (the chat says so itself).
  */
 export function ChatControls({ answering }: { answering: boolean }) {
+  const btn = useToolBtn()
   const { t } = useI18n()
   const line = useToolLine()
   const [open, setOpen] = useState(false)
