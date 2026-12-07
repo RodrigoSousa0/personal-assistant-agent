@@ -77,7 +77,7 @@ export function localHour(now: Date, zone: string): number {
   return Number(hour ?? 0) % 24
 }
 
-/** The greeting for the owner's hour. The words are per language in the string tables. */
+/** The greeting for the owner's hour. The words are in the string table. */
 export function greetingKey(hour: number): Key {
   if (hour >= 5 && hour < 12) return "greetMorning"
   if (hour >= 12 && hour < 18) return "greetAfternoon"

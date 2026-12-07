@@ -40,7 +40,7 @@ export function searchHint(): string {
 const owned = new Set<Place>(["today", "tasks", "memory", "more"])
 
 export function Header(props: { place: Place; hideTitle: boolean }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { me, today, needs, theme, setTheme, openPalette } = useApp()
   const layout = useLayout()
   const now = useNow(60_000)
@@ -149,7 +149,7 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
   // On a phone John's state is the island in Today's bar, so the line under the title is the date.
   const meta = (
     <p className="jc-header__meta">
-      <span>{formatDay(date, zone, language)}</span>
+      <span>{formatDay(date, zone)}</span>
       {phone ? null : state}
     </p>
   )

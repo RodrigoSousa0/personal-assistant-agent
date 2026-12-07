@@ -15,8 +15,8 @@ const keys = {
 } as const
 
 /**
- * What a control shows until its route answers: one quiet, honest sentence in the app's two
- * languages, never invented data and never a badge, so it cannot be mistaken for an error and the
+ * What a control shows until its route answers: one quiet, honest sentence in plain
+ * words, never invented data and never a badge, so it cannot be mistaken for an error and the
  * dead control is simply not drawn. A `lan` note says where to do it instead, with a device mark.
  * The Telegram command that does the same today is literal data, so it sits under "Details";
  * `handle` is the task handle it is built from, `command` replaces it.

@@ -145,7 +145,7 @@ describe("the visible proof", () => {
   })
 
   test("the budget line says the steps, the seconds and where the reply ran", () => {
-    const t = makeT("en")
+    const t = makeT()
     const activity = { stage: "writing" as const, tool: null, calls_used: 3, calls_cap: 8, seconds: 13.6, since: null }
     expect(budgetLine(t, activity, "local")).toBe("3 of 8 steps · 14 s · on this computer")
     expect(budgetLine(t, activity, "anthropic")).toBe("3 of 8 steps · 14 s · on Claude")

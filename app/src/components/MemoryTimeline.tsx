@@ -47,7 +47,7 @@ const time = (value: string | null) => {
 }
 
 export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Memory; now: number; needle: string; narrow?: boolean }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { W, LEFT, LABEL } = narrow ? NARROW : WIDE
   const match = (text: string) => needle === "" || text.toLowerCase().includes(needle)
   const all: Row[] = [
@@ -77,7 +77,7 @@ export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Me
       return {
         key: `f-${fact.id}`,
         lane: "fact" as const,
-        label: factTitle(t, fact, (v) => valueText(v, zone, language)),
+        label: factTitle(t, fact, (v) => valueText(v, zone)),
         at: time(fact.observed_at),
         used: null,
         valid: from === null && to === null ? null : ([from, to] as [number | null, number | null]),

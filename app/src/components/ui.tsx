@@ -25,11 +25,6 @@ export function SectionTitle(props: { id: string; icon?: LucideIcon; count?: num
   )
 }
 
-/** A key cap: shortcuts and commands, in Geist Mono. */
-export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="hy-kbd">{children}</kbd>
-}
-
 /**
  * The tooltip of an icon-only button (Hyaline Tooltip, improved): the button's own label and, when
  * there is one, its shortcut, shown on hover with a pointer and on keyboard focus, hidden again with
@@ -431,12 +426,12 @@ export function PageTitle({ children }: { children: ReactNode }) {
  * five minutes, "Expired" after. shortcut: the time has no date, since a decision window is hours
  * long; add the day if windows ever cross midnight. */
 export function AnswerBy({ at }: { at: string }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const left = useCountdown(at)
   const late = !left.expired && left.remainingMs < 5 * 60_000
   return (
     <span className={`hy-secondary hy-num shrink-0${late ? " text-danger" : ""}`} data-testid="answer-by">
-      {left.expired ? t("expired") : t("answerBy", { time: formatTime(at, zone, language) })}
+      {left.expired ? t("expired") : t("answerBy", { time: formatTime(at, zone) })}
     </span>
   )
 }

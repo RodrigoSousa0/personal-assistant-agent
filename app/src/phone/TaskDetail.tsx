@@ -16,15 +16,15 @@ import { card, divide, Fold, muted, strong, Tag, toneText } from "./ui"
 
 /** KokonutUI boarding pass, in the kit: codes and times, a torn edge, the stub with bags and price. */
 function Pass({ o }: { o: FlightOption }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const stops = o.stops === 0 ? t("flightDirect") : o.stops === 1 ? t("flightOneStop") : t("flightStops", { n: o.stops })
   const end = (code: string, at: string, right?: boolean) => (
     <div className={`min-w-0 ${right ? "text-right" : ""}`}>
       <p className={`text-[22px] font-semibold leading-none tracking-tight ${strong}`}>{code}</p>
       <p className={`mt-1.5 text-[14px] font-medium tabular-nums ${strong}`}>
-        <time dateTime={at}>{formatTime(at, zone, language)}</time>
+        <time dateTime={at}>{formatTime(at, zone)}</time>
       </p>
-      <p className={`text-[12px] ${muted}`}>{formatDay(at, zone, language)}</p>
+      <p className={`text-[12px] ${muted}`}>{formatDay(at, zone)}</p>
     </div>
   )
   return (
@@ -54,7 +54,7 @@ function Pass({ o }: { o: FlightOption }) {
         <span className={`min-w-0 truncate text-[14px] ${muted}`}>
           <Text value={o.baggage} />
         </span>
-        <span className={`text-[16px] font-semibold tabular-nums ${strong}`}>{formatMoney(o.price.minor, o.price.currency, language)}</span>
+        <span className={`text-[16px] font-semibold tabular-nums ${strong}`}>{formatMoney(o.price.minor, o.price.currency)}</span>
       </div>
     </li>
   )
@@ -76,7 +76,7 @@ export function PhoneFlights({ options }: { options: FlightOption[] }) {
 }
 
 function ActionLine({ entry }: { entry: Action }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const outcome = outcomeOf(entry, t)
   const witness = witnessOf(entry.id, entry.hash)
   return (
@@ -85,7 +85,7 @@ function ActionLine({ entry }: { entry: Action }) {
       <span className="text-[14px]">
         <span className={`font-medium ${toneText[outcome.tone ?? "neutral"]}`}>{outcome.text}</span>
         <time className={`ml-2 text-[12px] whitespace-nowrap ${muted}`} dateTime={entry.at}>
-          {formatInstant(entry.at, zone, language)}
+          {formatInstant(entry.at, zone)}
         </time>
       </span>
       {entry.hash ? (
@@ -107,7 +107,7 @@ function ActionLine({ entry }: { entry: Action }) {
  * proved it and the entries that prove it; an unproven step says what would prove it.
  */
 function Steps({ detail }: { detail: Detail }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { lit, last, buckets, reminders, provenAt } = storyParts(detail)
   return (
     <div className={`${card} p-4`} data-testid="task-story">
@@ -135,7 +135,7 @@ function Steps({ detail }: { detail: Detail }) {
                   <h3 className={`text-[14px] font-medium ${done ? strong : muted}`}>{t(key)}</h3>
                   {at ? (
                     <time className={`shrink-0 text-[12px] tabular-nums ${muted}`} dateTime={at}>
-                      {formatInstant(at, zone, language)}
+                      {formatInstant(at, zone)}
                     </time>
                   ) : state === "open" ? (
                     <span className={`shrink-0 text-[12px] ${toneText.warning}`}>{t("phaseOpen")}</span>
@@ -150,7 +150,7 @@ function Steps({ detail }: { detail: Detail }) {
                             {e.dropped ? <span className={muted}>{t("textRemoved")}</span> : <>“<Text value={e.quote} />”</>}
                           </p>
                           <footer className={`mt-1 text-[12px] ${muted}`}>
-                            <Text value={e.source} /> · {t("readAt", { when: formatInstant(e.at, zone, language) })}
+                            <Text value={e.source} /> · {t("readAt", { when: formatInstant(e.at, zone) })}
                           </footer>
                         </blockquote>
                       ) : null,
@@ -165,9 +165,9 @@ function Steps({ detail }: { detail: Detail }) {
                             {reasonKeys[e.reason] ? t(reasonKeys[e.reason]!) : e.reason.replaceAll("_", " ")} · {stateLabel(t, e.state)}
                           </span>
                           {/* The step's heading already carries this time; repeat it only when it differs. */}
-                          {at && formatInstant(at, zone, language) === formatInstant(e.at, zone, language) ? null : (
+                          {at && formatInstant(at, zone) === formatInstant(e.at, zone) ? null : (
                             <time className="shrink-0 tabular-nums" dateTime={e.at}>
-                              {formatInstant(e.at, zone, language)}
+                              {formatInstant(e.at, zone)}
                             </time>
                           )}
                         </li>
@@ -215,12 +215,12 @@ function Steps({ detail }: { detail: Detail }) {
               {reminders.map((r, n) => (
                 <li key={n} className="flex justify-between gap-3">
                   {r.state === "pending" ? (
-                    <span>{t("storyReminderOn", { when: formatInstant(r.at, zone, language) })}</span>
+                    <span>{t("storyReminderOn", { when: formatInstant(r.at, zone) })}</span>
                   ) : (
                     <>
                       <span>{t("storyReminder", { state: t(reminderKeys[r.state]) })}</span>
                       <time className="shrink-0 tabular-nums" dateTime={r.at}>
-                        {formatInstant(r.at, zone, language)}
+                        {formatInstant(r.at, zone)}
                       </time>
                     </>
                   )}
@@ -236,7 +236,7 @@ function Steps({ detail }: { detail: Detail }) {
 
 /** One task on a phone: the task as the title, then what to do next, the buttons, and its story. */
 export function PhoneTaskBody({ detail, awaiting }: { detail: Detail; awaiting: string | null | undefined }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { lan } = useApp()
   const { why } = detail
   const open = why.state !== "closed" && why.state !== "cancelled"
@@ -249,7 +249,7 @@ export function PhoneTaskBody({ detail, awaiting }: { detail: Detail; awaiting: 
           <Text value={why.title} />
         </h1>
         <p className={`text-[14px] ${muted}`}>
-          {[why.due ? valueText(why.due, zone, language) : null, stateLabel(t, why.state)].filter(Boolean).join(" · ")}
+          {[why.due ? valueText(why.due, zone) : null, stateLabel(t, why.state)].filter(Boolean).join(" · ")}
         </p>
         {closes ? (
           <p className={`text-[14px] ${muted}`} data-testid="closes-when">

@@ -84,8 +84,8 @@ describe("command text comes from the builders", () => {
 describe("requests", () => {
   test("a chat line has exactly client_id, text and language", async () => {
     const { calls } = mockApi({ "POST /chat/messages": ok({ schema: 1, kind: "question", turn_id: "turn_1", state: "queued", repeated: false, poll_after_ms: 1000 }) })
-    await sendLine("hello", "pt", "id-1")
-    expect(calls[0]).toEqual({ method: "POST", path: "/chat/messages", body: { client_id: "id-1", text: "hello", language: "pt" } })
+    await sendLine("hello", "id-1")
+    expect(calls[0]).toEqual({ method: "POST", path: "/chat/messages", body: { client_id: "id-1", text: "hello", language: "en" } })
   })
 
   test("a question is never a `/` line", async () => {

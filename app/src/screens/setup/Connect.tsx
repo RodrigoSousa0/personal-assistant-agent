@@ -258,7 +258,7 @@ export function WhatsAppChats() {
 
 /** Telegram pairing requests: approving one (or replacing the paired account) goes through the card. */
 export function TelegramSetup() {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const resource = useResource<TelegramPairing>("/setup/telegram/pairing")
   const [held, setHeld] = useState<string | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
@@ -295,8 +295,8 @@ export function TelegramSetup() {
                       </span>
                       <br />
                       <span className="hy-meta">
-                        {t("setupAskedAt", { when: formatInstant(request.asked_at, zone, language) })} ·{" "}
-                        {t("setupExpiresAt", { when: formatInstant(request.expires_at, zone, language) })}
+                        {t("setupAskedAt", { when: formatInstant(request.asked_at, zone) })} ·{" "}
+                        {t("setupExpiresAt", { when: formatInstant(request.expires_at, zone) })}
                       </span>
                     </div>
                     <button type="button" className="hy-btn hy-btn--primary min-h-12 md:min-h-9" onClick={() => void approve(request.code, data.paired !== null)}>

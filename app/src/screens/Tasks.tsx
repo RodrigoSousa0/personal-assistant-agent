@@ -37,11 +37,11 @@ const badged = new Set(["waiting_user", "waiting_external", "blocked"])
 /** The line under a title: due, kind, a state badge for the three tasks-v2 states, and "Prepared".
  * The hash handle is shown only where a command needs it (the commands line). */
 function Facts({ task }: { task: Task }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   return (
     <span className="jc-facts">
       <FollowThrough on={rowPhases(task)} />
-      <span className="hy-num">{formatDue(task, zone, language, t)}</span>
+      <span className="hy-num">{formatDue(task, zone, t)}</span>
       <span>{kindLabel(t, task.kind)}</span>
       <StateBadges task={task} />
     </span>

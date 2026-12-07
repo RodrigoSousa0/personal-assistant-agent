@@ -21,7 +21,6 @@ import type {
 // write; they call these functions, and only while the matching feature is on.
 
 export type FeatureState = "on" | "waiting"
-export type Language = "en" | "pt" | null
 
 /** Delay between the retries of a lost request. Tests set it to 0. */
 export const timing = { retryMs: 400 }
@@ -142,12 +141,9 @@ function checkedAnswer(body: unknown): ChatAnswer {
  * `POST /chat/messages`: one line the owner typed. The server decides whether it is a command, a
  * held command or a question. `id` is given on a manual retry so the first outcome comes back.
  */
-export async function sendLine(
-  text: string,
-  language: Language,
-  id: string = clientId(),
-): Promise<ChatAnswer> {
-  const body = { client_id: id, text, language }
+export async function sendLine(text: string, id: string = clientId()): Promise<ChatAnswer> {
+  // The app is English only, so the server's own labels come back in English.
+  const body = { client_id: id, text, language: "en" }
   const call = () => api<unknown>("/chat/messages", { method: "POST", json: body })
   // A question is safe to repeat: the same `client_id` returns the first outcome. A command line is
   // never repeated by the app on its own (no hidden retries in a write path, AGENTS.md); the owner
@@ -157,9 +153,9 @@ export async function sendLine(
 }
 
 /** A question: the owner's words verbatim. A `/` line is never a question, so it is refused here. */
-export async function ask(text: string, language: Language, id?: string) {
+export async function ask(text: string, id?: string) {
   if (text.startsWith("/")) throw new ApiError(0, "invalid_input", "")
-  const answer = await sendLine(text, language, id)
+  const answer = await sendLine(text, id)
   if (answer.kind !== "question") throw new ApiError(0, "source_unavailable", "")
   return answer
 }

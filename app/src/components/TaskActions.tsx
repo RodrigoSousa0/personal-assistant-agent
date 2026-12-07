@@ -63,7 +63,7 @@ function SnoozeMenu({ id, disabled, describedBy }: { id: string; disabled: boole
         disabled={disabled}
         aria-describedby={describedBy}
         aria-expanded={open}
-        aria-controls={menuId}
+        aria-controls={open ? menuId : undefined}
         onClick={() => (open ? close() : setOpen(true))}
       >
         {t("snooze")}

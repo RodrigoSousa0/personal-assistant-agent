@@ -23,7 +23,7 @@ export function taskStatus(task: Task, t: ReturnType<typeof useI18n>["t"]): { to
 }
 
 function TaskRow({ task, group }: { task: Task; group: GroupName }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const status = taskStatus(task, t)
   return (
     <Row
@@ -35,7 +35,7 @@ function TaskRow({ task, group }: { task: Task; group: GroupName }) {
       subtitle={
         <>
           {status ? <span className={`font-medium ${toneText[status.tone]}`}>{status.text} · </span> : null}
-          {formatDue(task, zone, language, t)} · {kindLabel(t, task.kind)}
+          {formatDue(task, zone, t)} · {kindLabel(t, task.kind)}
         </>
       }
     />

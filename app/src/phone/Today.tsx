@@ -22,7 +22,7 @@ const eyebrowTone: Record<Told, Tone> = { approval: "warning", proposal: "neutra
 
 /** The one thing first: what it is, by when, how far along, and the one way to act on it. */
 function FocusCard({ focus, waiting, onAnswer }: { focus: Focus | null; waiting: number; onAnswer: (id: string) => void }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { lan } = useApp()
   const { features } = useFeatures()
   const left = useCountdown(focus?.kind === "approval" ? focus.approval.expires_at : "")
@@ -62,7 +62,7 @@ function FocusCard({ focus, waiting, onAnswer }: { focus: Focus | null; waiting:
           <h2 id="focus-title" className={`mt-0.5 text-[17px] font-semibold leading-snug tracking-tight ${strong}`}>
             <Text value={title} />
           </h2>
-          <p className={`mt-1 text-[14px] ${muted}`}>{focus.kind === "approval" ? <AnswerBy at={focus.approval.expires_at} /> : task ? formatDue(task, zone, language, t) : null}</p>
+          <p className={`mt-1 text-[14px] ${muted}`}>{focus.kind === "approval" ? <AnswerBy at={focus.approval.expires_at} /> : task ? formatDue(task, zone, t) : null}</p>
         </div>
       </div>
       {on ? <Progress on={on} label={t("rowPhaseLabel", { names: phaseKeys.filter((_, i) => on[i]).map((k) => t(k)).join(", ") || t("phaseNone") })} caption={t(phaseKeys[on.lastIndexOf(true)] ?? "phaseNone")} /> : null}
@@ -138,7 +138,7 @@ export function PhoneToday(props: {
   onAnswer: (id: string) => void
   onOpen: (need: NeedItem) => void
 }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { lan, needs: count } = useApp()
   const [open, setOpen] = useState(false)
   const n = count ?? props.needs.length
@@ -153,7 +153,7 @@ export function PhoneToday(props: {
   ].filter((w) => w.n > 0)
 
   return (
-    <Page title={headline} subtitle={formatDay(props.date, zone, language)}>
+    <Page title={headline} subtitle={formatDay(props.date, zone)}>
       {props.top}
       <FocusCard focus={props.focus} waiting={props.needs.length} onAnswer={props.onAnswer} />
 
@@ -176,7 +176,7 @@ export function PhoneToday(props: {
             {next.map((mark, i) => (
               <Row
                 key={mark.key}
-                lead={<span className={`w-11 shrink-0 self-start text-[14px] leading-[22px] font-semibold tabular-nums ${mark.kind === "approval" ? toneText.warning : strong}`}>{formatTime(mark.at.toISOString(), zone, language)}</span>}
+                lead={<span className={`w-11 shrink-0 self-start text-[14px] leading-[22px] font-semibold tabular-nums ${mark.kind === "approval" ? toneText.warning : strong}`}>{formatTime(mark.at.toISOString(), zone)}</span>}
                 title={<Text value={mark.label} />}
                 subtitle={t(markKeys[mark.kind])}
                 trailing={i === 0 && isToday ? <Tag>{t("nextUp")}</Tag> : null}

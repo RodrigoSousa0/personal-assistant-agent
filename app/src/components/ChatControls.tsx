@@ -100,11 +100,11 @@ export function ChatOptionsToggle({ open, onToggle, menu }: { open: boolean; onT
       className={
         phone
           ? "grid size-11 shrink-0 place-items-center rounded-full text-kit-muted-fg transition-colors active:bg-kit-muted aria-expanded:bg-kit-muted aria-expanded:text-kit-fg [&>svg]:size-5"
-          : "hy-btn hy-btn--ghost hy-btn--icon jc-composer__more"
+          : "hy-btn hy-btn--ghost hy-btn--icon"
       }
       aria-label={t("chOptions")}
       aria-expanded={open}
-      aria-controls={menu}
+      aria-controls={open ? menu : undefined}
       onClick={onToggle}
       onKeyDown={(event) => {
         if (event.key === "Escape" && open) {

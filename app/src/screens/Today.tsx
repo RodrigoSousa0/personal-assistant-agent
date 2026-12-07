@@ -147,7 +147,7 @@ function NeedRow({ need, onOpen }: { need: NeedItem; onOpen: () => void }) {
 }
 
 function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string; stripe: "overdue" | "due" }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const task = props.task
   return (
     <li className="hy-list__row john-row jc-stripe flex-wrap items-center gap-x-3 gap-y-2" data-stripe={props.stripe}>
@@ -164,7 +164,7 @@ function TaskRow(props: { item: TodayItem; task: Task | null; hintId: string; st
         {task ? (
           <div className="mt-1 flex items-center gap-3">
             <FollowThrough on={rowPhases(task)} />
-            <p className="hy-meta hy-num">{formatDue(task, zone, language, t)}</p>
+            <p className="hy-meta hy-num">{formatDue(task, zone, t)}</p>
           </div>
         ) : null}
       </div>
@@ -296,7 +296,7 @@ export function TodayScreen() {
             </>
           )
 
-          if (layout === "desktop") {
+          if (!phone) {
             return (
               <>
                 {partial}

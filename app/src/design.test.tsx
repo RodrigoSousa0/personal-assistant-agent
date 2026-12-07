@@ -70,7 +70,7 @@ describe("your phone, your network", () => {
 
 describe("on a paired phone", () => {
   test("where John runs is 'your computer', not 'this computer'", async () => {
-    const t = makeT("en")
+    const t = makeT()
     expect(whereRan(t, "local")).toBe("on this computer")
     expect(whereRan(t, "local", true)).toBe("on your computer")
     expect(whereRan(t, "anthropic", true)).toBe("on Claude")

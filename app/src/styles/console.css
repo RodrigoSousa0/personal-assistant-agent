@@ -155,19 +155,8 @@
 
   /* Hyaline sets counts, badges, list meta and table heads in mono; here only codes are. */
   .hy-badge,
-  .hy-table th,
-  .hy-statusbar,
   .hy-sidebar__count,
-  .hy-list__meta,
-  .hy-cellrow__value,
-  .hy-cal__dow,
-  .hy-heat__label,
-  .hy-chart__label,
-  .hy-sidebar__heading,
-  .hy-menu__label,
-  .hy-week__day,
-  .hy-meta.hy-num,
-  .hy-trace__time {
+  .hy-meta.hy-num {
     font-family: var(--font-text);
   }
 
@@ -182,13 +171,8 @@
     backdrop-filter: none;
   }
 
-  .hy-glass--card,
-  .hy-glass--2 {
+  .hy-glass--card {
     border-radius: 0;
-  }
-
-  .hy-glass--2 {
-    background: var(--surface-raised);
   }
 
   .hy-glass--3 {
@@ -254,18 +238,6 @@
     --hy-h: 30px;
     padding: 0 12px;
     font-size: 13px;
-  }
-
-  .hy-btn--lg {
-    font-size: 16px;
-  }
-
-  .hy-seg__item {
-    font-size: 14px;
-  }
-
-  .hy-lead {
-    font-size: 16px;
   }
 
   .hy-btn--icon {
@@ -529,8 +501,7 @@
   }
 
   .hy-msg__mark,
-  .john-mark,
-  .hy-sidebar__mark {
+  .john-mark {
     background: var(--ink);
     color: var(--canvas);
     border: 0;
@@ -592,11 +563,6 @@
     gap: 14px;
     border-radius: 0;
     border-width: 0 1px 0 0;
-  }
-
-  .hy-sidebar__brand {
-    padding: 4px 6px;
-    gap: 10px;
   }
 
   .hy-sidebar__group {
@@ -2067,11 +2033,6 @@
     width: 16px;
     height: 16px;
     flex: none;
-  }
-
-  .john-note {
-    background: var(--surface-raised);
-    border: 1px solid var(--line);
   }
 
   /* An empty state may keep the grid: it is the one place the field shows through. */

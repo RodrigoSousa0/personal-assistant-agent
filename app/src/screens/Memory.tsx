@@ -9,7 +9,7 @@ import { MemoryTimeline } from "@/components/MemoryTimeline"
 import { HeldCard } from "@/components/tools/parts"
 import { Waiting } from "@/components/Waiting"
 import { Badge as Pill, DataView, EmptyState, SectionTitle, SegmentedControl, Text } from "@/components/ui"
-import { useI18n, type Language, type T } from "@/i18n"
+import { useI18n, type T } from "@/i18n"
 import { formatInstant, valueText } from "@/lib/format"
 import { digestKindLabel, factTitle, predicateLabel, relationLabel, skillName, sourceLabel } from "@/lib/labels"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
@@ -265,7 +265,7 @@ function Provenance({ note }: { note: MemoryNote }) {
 /** Each source as its label and date, or the plain sentence for an item with none: "you told John
  * directly" only for a note the owner keeps, since only that is known to come from the owner. */
 function Origins({ sources, owner }: { sources: MemorySource[]; owner: boolean }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   if (sources.length === 0) return <p className="hy-meta">{owner ? t("noSource") : t("noSourceKept")}</p>
   return (
     <ul className="hy-stack gap-1" data-testid="origins">
@@ -273,7 +273,7 @@ function Origins({ sources, owner }: { sources: MemorySource[]; owner: boolean }
         const label = s.label === null ? t("hidden") : sourceLabel(t, s.label)
         return (
           <li key={i} className="text-sm text-ink">
-            {s.at ? t("sourceDate", { label, when: formatInstant(s.at, zone, language) }) : label}
+            {s.at ? t("sourceDate", { label, when: formatInstant(s.at, zone) }) : label}
           </li>
         )
       })}
@@ -282,9 +282,9 @@ function Origins({ sources, owner }: { sources: MemorySource[]; owner: boolean }
 }
 
 /** A fact's valid window in words: "from X to Y", "from X", "until Y", its label, or not known. */
-function validText(fact: MemoryFact, t: T, zone: string, language: Language): string {
-  const from = fact.valid_from ? formatInstant(fact.valid_from, zone, language) : null
-  const to = fact.valid_to ? formatInstant(fact.valid_to, zone, language) : null
+function validText(fact: MemoryFact, t: T, zone: string): string {
+  const from = fact.valid_from ? formatInstant(fact.valid_from, zone) : null
+  const to = fact.valid_to ? formatInstant(fact.valid_to, zone) : null
   if (from && to) return t("factValidRange", { from, to })
   if (from) return t("factValidFrom", { from })
   if (to) return t("factValidUntil", { to })
@@ -293,8 +293,8 @@ function validText(fact: MemoryFact, t: T, zone: string, language: Language): st
 
 /** What is stored about one item, beside its sources: dates, window, earlier values. */
 function ItemFacts({ item }: { item: Item }) {
-  const { t, language, zone } = useI18n()
-  const when = (value: string) => formatInstant(value, zone, language)
+  const { t, zone } = useI18n()
+  const when = (value: string) => formatInstant(value, zone)
   if (item.kind === "note") {
     const note = item.note
     return (
@@ -328,7 +328,7 @@ function ItemFacts({ item }: { item: Item }) {
     <>
       <dl className="hy-kv">
         <dt>{t("factValid")}</dt>
-        <dd className="hy-num">{validText(fact, t, zone, language)}</dd>
+        <dd className="hy-num">{validText(fact, t, zone)}</dd>
         <dt>{t("factSeen")}</dt>
         <dd className="hy-num">{when(fact.observed_at)}</dd>
       </dl>
@@ -351,15 +351,15 @@ function itemTitle(item: Item, t: T, day: (value: string) => string): string | n
   return factTitle(t, item.fact, day)
 }
 
-/** The day formatter for date-only values, stable per zone and language (the map memoises on it). */
+/** The day formatter for date-only values, stable per zone (the map memoises on it). */
 function useDay(): (value: string) => string {
-  const { language, zone } = useI18n()
-  return useCallback((value: string) => valueText(value, zone, language), [zone, language])
+  const { zone } = useI18n()
+  return useCallback((value: string) => valueText(value, zone), [zone])
 }
 
 /** The meta line; `children` ends it (the list puts "Where this came from" there). */
 function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const phone = useLayout() === "phone"
   const facts = phone ? `flex flex-wrap gap-x-2 gap-y-0.5 text-[14px] ${muted}` : "jc-facts"
   const Badge = phone ? Word : Pill
@@ -368,7 +368,7 @@ function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
     return (
       <p className={facts}>
         <Provenance note={note} />
-        <span className="hy-num">{note.last_used_at ? t("lastUsed", { when: formatInstant(note.last_used_at, zone, language) }) : t("neverUsed")}</span>
+        <span className="hy-num">{note.last_used_at ? t("lastUsed", { when: formatInstant(note.last_used_at, zone) }) : t("neverUsed")}</span>
         {children}
       </p>
     )
@@ -443,8 +443,8 @@ function ItemRow({ item }: { item: Item }) {
               type="button"
               className="absolute -inset-x-2 -inset-y-1.5 rounded-kit-sm outline-none transition-colors active:bg-kit-fg/5 focus-visible:ring-2 focus-visible:ring-kit-ring"
               aria-expanded={open}
-              aria-controls={panel}
-              aria-label={t("whereFrom")}
+              aria-controls={open ? panel : undefined}
+              aria-label={`${t("whereFrom")}: ${shortNote(itemTitle(item, t, day) ?? t("hidden"), 40)}`}
               onClick={() => setOpen(!open)}
             />
           </div>
@@ -477,7 +477,7 @@ function ItemRow({ item }: { item: Item }) {
             type="button"
             className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 px-1 text-xs font-normal text-ink-muted md:min-h-6"
             aria-expanded={open}
-            aria-controls={panel}
+            aria-controls={open ? panel : undefined}
             onClick={() => setOpen(!open)}
           >
             <ChevronRight aria-hidden="true" className={`size-4 ${open ? "rotate-90" : ""}`} />
@@ -496,7 +496,7 @@ function Panel(props: { id: string; title: string; count?: number; hint?: string
     return (
       <Section title={props.title} count={props.count}>
         {props.hint ? <p className={`-mt-1 px-1 text-[14px] ${muted}`}>{props.hint}</p> : null}
-        <div className={`${card} overflow-hidden [&>ul>li+li]:border-t [&>ul>li+li]:border-kit-border`}>{props.children}</div>
+        <div className={`${card} [&>ul>li+li]:border-t [&>ul>li+li]:border-kit-border`}>{props.children}</div>
       </Section>
     )
   return (
@@ -525,7 +525,7 @@ function sections(data: Memory, match: (text: string | null) => boolean, t: T) {
 
 /** The List view: the text equivalent of the map, and where every note can be kept or forgotten. */
 function ListView(props: { data: Memory; match: (text: string | null) => boolean }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { data } = props
   const { about, remember, digest, facts, skills } = sections(data, props.match, t)
   const capped = data.digest_total > data.digest.length
@@ -581,7 +581,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
                     {skillName(s.name)}
                   </p>
                   <p className="hy-meta hy-num">
-                    {s.learned_at ? t("learned", { when: formatInstant(s.learned_at, zone, language) }) : null}
+                    {s.learned_at ? t("learned", { when: formatInstant(s.learned_at, zone) }) : null}
                   </p>
                 </div>
                 <span className="hy-meta min-w-8 whitespace-nowrap text-right">{s.state === "on" ? t("skillOn") : s.state === "off" ? t("skillOff") : s.state}</span>
@@ -599,7 +599,7 @@ const itemOf = (node: MapNode): Item | null =>
 
 /** What the map's selected point is: its sources, its dates and, for a note, Keep and Forget. */
 function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data: Memory; linked: MapNode[]; onPick: (id: string) => void }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const day = useDay()
   // Nothing picked yet: the panel is never empty, it shows the counts and the newest notes.
   if (node === null) return <MemorySummary data={data} onPick={onPick} />
@@ -641,7 +641,7 @@ function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data
           <dt>{t("status")}</dt>
           <dd>{node.on ? t("skillOn") : t("skillOff")}</dd>
           <dt>{t("tlLearned")}</dt>
-          <dd className="hy-num">{node.learnedAt ? formatInstant(node.learnedAt, zone, language) : "—"}</dd>
+          <dd className="hy-num">{node.learnedAt ? formatInstant(node.learnedAt, zone) : "—"}</dd>
         </dl>
       ) : (
         <div className="hy-stack gap-2">

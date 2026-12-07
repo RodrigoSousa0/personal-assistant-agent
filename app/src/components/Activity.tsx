@@ -48,7 +48,7 @@ function outcomeTone(outcome: string | null): "positive" | "warning" | "danger" 
  * Every number is also written as text; the bars only repeat it.
  */
 function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const lan = useApp().me.data?.origin === "lan"
   const phone = useLayout() === "phone"
   // A number with its meter is said once, by the meter; the line keeps only what has no meter.
@@ -63,7 +63,7 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
         ? t(outcomeKeys[run.outcome] as Key)
         : run.outcome.replaceAll("_", " ")
   const tone = outcomeTone(run.outcome)
-  const facts = [...parts, run.provider === null ? null : whereRan(t, run.provider, lan), formatInstant(run.started_at, zone, language)].filter(Boolean).join(" · ")
+  const facts = [...parts, run.provider === null ? null : whereRan(t, run.provider, lan), formatInstant(run.started_at, zone)].filter(Boolean).join(" · ")
   const meters =
     callsMeter || timeMeter ? (
       <>

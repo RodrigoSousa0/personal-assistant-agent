@@ -21,7 +21,7 @@ type Verb = "pause" | "resume"
 export function SourceControls({ sources }: { sources: Source[] }) {
   const btn = useToolBtn()
   const chip = useLayout() === "phone" ? kit.btn.chip : "hy-chip min-h-12 md:min-h-8"
-  const { t, language } = useI18n()
+  const { t } = useI18n()
   const toasts = useToasts()
   const line = useToolLine()
   const [choices, setChoices] = useState<{ verb: Verb; list: { id: string; label: string }[] } | null>(null)
@@ -35,7 +35,7 @@ export function SourceControls({ sources }: { sources: Source[] }) {
 
   const ask = async (verb: Verb) => {
     try {
-      const answer = await sendLine(verb === "pause" ? toolLine.pauseChoices() : toolLine.resumeChoices(), language)
+      const answer = await sendLine(verb === "pause" ? toolLine.pauseChoices() : toolLine.resumeChoices())
       const list = answer.kind === "command" ? connectionChoices(answer.reply, verb) : []
       setChoices({ verb, list })
     } catch (error) {

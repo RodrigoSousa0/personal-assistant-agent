@@ -321,7 +321,7 @@ describe("idea 14: read Today aloud", () => {
   })
 
   test("at most ten titles are spoken, each once, and a count of zero or one has its own words", () => {
-    const t = makeT("en")
+    const t = makeT()
     const titles = Array.from({ length: 15 }, (_, i) => `Task ${i}`)
     const text = spokenToday(t, "Good morning", 15, [...titles, "Task 0"])
     expect(text.match(/Task \d+\./g)).toHaveLength(MAX_SPOKEN)

@@ -49,7 +49,7 @@ type Noticed = Extract<Entry, { kind: "noticed" }>
 export type Action = Extract<Entry, { kind: "action" }>
 
 function Evidence({ entry }: { entry: Noticed }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   return (
     <blockquote className="hy-evidence">
       <p>
@@ -62,7 +62,7 @@ function Evidence({ entry }: { entry: Noticed }) {
         )}
       </p>
       <footer className="hy-meta">
-        <Text value={entry.source} /> · {t("readAt", { when: formatInstant(entry.at, zone, language) })}
+        <Text value={entry.source} /> · {t("readAt", { when: formatInstant(entry.at, zone) })}
       </footer>
     </blockquote>
   )
@@ -70,7 +70,7 @@ function Evidence({ entry }: { entry: Noticed }) {
 
 /** An action under Acted: what it was, when, and how it ended, in words and in one outcome colour. */
 function ActionCard({ entry }: { entry: Action }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const outcome = outcomeOf(entry, t)
   const witness = witnessOf(entry.id, entry.hash)
   return (
@@ -78,7 +78,7 @@ function ActionCard({ entry }: { entry: Action }) {
       <div className="jc-story__act-head">
         <p className="john-row__title">{entry.label}</p>
         <time className="jc-story__when" dateTime={entry.at}>
-          {formatInstant(entry.at, zone, language)}
+          {formatInstant(entry.at, zone)}
         </time>
       </div>
       <span className="w-fit max-w-full whitespace-normal">
@@ -115,13 +115,13 @@ function ActionCard({ entry }: { entry: Action }) {
  * values are observed web data: shown as text, never as a link, and nothing here books anything.
  */
 export function FlightOptions({ options }: { options: FlightOption[] }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   if (options.length === 0) return null
   return (
     <div className="hy-stack mt-2 gap-2" data-testid="flight-options">
       <ul className="divide-y divide-line" aria-label={t("flightOptions")}>
         {options.map((o, n) => {
-          const sameDay = formatDay(o.arrival_at, zone, language) === formatDay(o.departure_at, zone, language)
+          const sameDay = formatDay(o.arrival_at, zone) === formatDay(o.departure_at, zone)
           return (
             <li key={n} className="hy-stack gap-1 py-2 first:pt-0" data-testid="flight-option">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -129,13 +129,13 @@ export function FlightOptions({ options }: { options: FlightOption[] }) {
                   {o.from} <span aria-hidden="true">→</span>
                   <span className="sr-only"> {t("flightTo")} </span> {o.to}
                 </p>
-                <p className="hy-num text-sm font-semibold text-ink">{formatMoney(o.price.minor, o.price.currency, language)}</p>
+                <p className="hy-num text-sm font-semibold text-ink">{formatMoney(o.price.minor, o.price.currency)}</p>
               </div>
               <p className="hy-meta hy-num">
-                <time dateTime={o.departure_at}>{formatInstant(o.departure_at, zone, language)}</time>
+                <time dateTime={o.departure_at}>{formatInstant(o.departure_at, zone)}</time>
                 {" – "}
                 <time dateTime={o.arrival_at}>
-                  {sameDay ? formatTime(o.arrival_at, zone, language) : formatInstant(o.arrival_at, zone, language)}
+                  {sameDay ? formatTime(o.arrival_at, zone) : formatInstant(o.arrival_at, zone)}
                 </time>
                 {" · "}
                 {formatDuration(o.duration_minutes)}
@@ -194,7 +194,7 @@ export function storyParts(detail: Detail) {
 }
 
 function Story({ detail }: { detail: Detail }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { lit, last, buckets, reminders, provenAt } = storyParts(detail)
   return (
     <div data-testid="task-story">
@@ -210,7 +210,7 @@ function Story({ detail }: { detail: Detail }) {
                 <h3 className="jc-story__name">{t(key)}</h3>
                 {at ? (
                   <time className="jc-story__when" dateTime={at}>
-                    {formatInstant(at, zone, language)}
+                    {formatInstant(at, zone)}
                   </time>
                 ) : state === "open" ? (
                   <span className="jc-story__when">{t("phaseOpen")}</span>
@@ -230,7 +230,7 @@ function Story({ detail }: { detail: Detail }) {
                             {reasonKeys[e.reason] ? t(reasonKeys[e.reason]!) : e.reason.replaceAll("_", " ")}
                             <span className="text-ink-muted"> · {stateLabel(t, e.state)}</span>
                           </span>
-                          <time dateTime={e.at}>{formatInstant(e.at, zone, language)}</time>
+                          <time dateTime={e.at}>{formatInstant(e.at, zone)}</time>
                         </li>
                       ) : null,
                     )}
@@ -278,11 +278,11 @@ function Story({ detail }: { detail: Detail }) {
               {reminders.map((r, n) => (
                 <li key={n} className="jc-story__entry">
                   {r.state === "pending" ? (
-                    <span>{t("storyReminderOn", { when: formatInstant(r.at, zone, language) })}</span>
+                    <span>{t("storyReminderOn", { when: formatInstant(r.at, zone) })}</span>
                   ) : (
                     <>
                       <span>{t("storyReminder", { state: t(reminderKeys[r.state]) })}</span>
-                      <time dateTime={r.at}>{formatInstant(r.at, zone, language)}</time>
+                      <time dateTime={r.at}>{formatInstant(r.at, zone)}</time>
                     </>
                   )}
                 </li>
@@ -296,7 +296,7 @@ function Story({ detail }: { detail: Detail }) {
 }
 
 function Body({ detail }: { detail: Detail }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { why } = detail
   const { lan } = useApp()
   const open = why.state !== "closed" && why.state !== "cancelled"
@@ -313,7 +313,7 @@ function Body({ detail }: { detail: Detail }) {
         <h1 className="john-detail-title">
           <Text value={why.title} />
         </h1>
-        {why.due ? <p className="hy-secondary hy-num">{valueText(why.due, zone, language)}</p> : null}
+        {why.due ? <p className="hy-secondary hy-num">{valueText(why.due, zone)}</p> : null}
         {awaiting && closesKeys[awaiting] ? (
           <p className="hy-secondary text-ink-muted" data-testid="closes-when">
             {t(closesKeys[awaiting])}

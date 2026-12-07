@@ -83,7 +83,7 @@ describe("the follow-through line", () => {
 })
 
 describe("the memory map", () => {
-  const t = makeT("en")
+  const t = makeT()
 
   test("is deterministic and every line is a stored relation, never a group", () => {
     const first = layoutMemory(memory, t)

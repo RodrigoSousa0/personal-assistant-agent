@@ -86,7 +86,7 @@ export function refusedLine(t: T, category: string | null): string {
  * following the one that is running. Nothing here is kept in the browser.
  */
 export function ChatProvider({ children }: { children: ReactNode }) {
-  const { t, language } = useI18n()
+  const { t } = useI18n()
   const { features } = useFeatures()
   const { lan } = useApp()
   const toasts = useToasts()
@@ -169,7 +169,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setSending(true)
       setNotice(null)
       try {
-        const answer = await sendLine(text, language, id)
+        const answer = await sendLine(text, id)
         failed.current = null
         handle(answer, text, source, id)
         return true
@@ -186,7 +186,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setSending(false)
       }
     },
-    [handle, language, toasts],
+    [handle, toasts],
   )
 
   const send = useCallback(

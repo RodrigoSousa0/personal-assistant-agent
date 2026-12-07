@@ -202,7 +202,7 @@ function LocalReply({ entry }: { entry: LocalEntry }) {
 }
 
 function Asked({ turn }: { turn: Turn }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const phone = useLayout() === "phone"
   return (
     <div className="flex flex-col items-end gap-1">
@@ -214,7 +214,7 @@ function Asked({ turn }: { turn: Turn }) {
           iface={turn.interface}
           label={turn.interface === "telegram" ? t("fromTelegram") : turn.interface === "terminal" ? t("fromTerminal") : undefined}
         />
-        <span>{formatInstant(turn.asked_at, zone, language)}</span>
+        <span>{formatInstant(turn.asked_at, zone)}</span>
       </p>
     </div>
   )
@@ -248,7 +248,7 @@ function Welcome({ children }: { children: ReactNode }) {
 
 export function ChatScreen() {
   const phone = useLayout() === "phone"
-  const { t, language } = useI18n()
+  const { t } = useI18n()
   const { features } = useFeatures()
   const chat = useChat()
   const [options, setOptions] = useState(false)
@@ -442,7 +442,6 @@ export function ChatScreen() {
               placeholder={t("chatPlaceholder")}
               rows={1}
               maxLength={MAX_LINE}
-              lang={language}
               value={text}
               disabled={!on}
               aria-describedby={on ? undefined : note}

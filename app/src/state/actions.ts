@@ -29,7 +29,7 @@ export interface Actions {
 export function useActions(): Actions {
   const { features } = useFeatures()
   const { lan } = useApp()
-  const { t, language } = useI18n()
+  const { t } = useI18n()
   const toasts = useToasts()
   const [busy, setBusy] = useState(false)
   const running = useRef(false)
@@ -41,7 +41,7 @@ export function useActions(): Actions {
       running.current = true
       setBusy(true)
       try {
-        const answer = await sendLine(text, language, id)
+        const answer = await sendLine(text, id)
         if (answer.kind === "command") {
           // A replayed command has no reply text (the server keeps none): say it plainly.
           const line = answer.reply ?? (answer.executed ? t("doneLine") : t("couldNotLine"))
@@ -67,7 +67,7 @@ export function useActions(): Actions {
         setBusy(false)
       }
     },
-    [enabled, language, t, toasts],
+    [enabled, t, toasts],
   )
 
   return { enabled, waiting: features.commands !== "on", lan, busy, run }

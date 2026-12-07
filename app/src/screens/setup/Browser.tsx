@@ -23,7 +23,7 @@ function statusLine(t: T, site: { state: SiteState; items: number; last_read_at:
 }
 
 function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
-  const { t, zone, language } = useI18n()
+  const { t, zone } = useI18n()
   const id = useId()
   const signIn = useJob<unknown>()
   const read = useJob<{ items: number; state: SiteState }>()
@@ -65,7 +65,7 @@ function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
           <span className="hy-meta">{site.host}</span>
           <br />
           <span className="hy-secondary text-ink" data-testid="site-status">
-            {site.approved ? statusLine(t, site, formatTime(site.last_read_at ?? "", zone, language)) : t("browserStatePending")}
+            {site.approved ? statusLine(t, site, formatTime(site.last_read_at ?? "", zone)) : t("browserStatePending")}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-3">

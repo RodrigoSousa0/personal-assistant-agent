@@ -233,7 +233,7 @@ function SourceHealth({ sources }: { sources: Source[] }) {
 }
 
 function SourceRow({ source }: { source: Source }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const tone = source.state === "ok" ? "positive" : source.state === "failing" ? "warning" : undefined
   return (
     <li className="hy-list__row jc-stripe items-center" data-stripe={source.state === "failing" ? "source" : undefined}>
@@ -245,9 +245,9 @@ function SourceRow({ source }: { source: Source }) {
         <br />
         <span className="hy-meta">
           {source.last_sync_at
-            ? t("lastRead", { when: formatInstant(source.last_sync_at, zone, language) })
+            ? t("lastRead", { when: formatInstant(source.last_sync_at, zone) })
             : t("neverRead")}
-          {source.next_due_at ? ` · ${t("nextCheck", { when: formatInstant(source.next_due_at, zone, language) })}` : ""}
+          {source.next_due_at ? ` · ${t("nextCheck", { when: formatInstant(source.next_due_at, zone) })}` : ""}
         </span>
         {source.problem ? (
           <>
@@ -442,14 +442,14 @@ function fractionText(t: T, f: Fraction): string {
 
 /** The published development evaluation in plain words: when, how many runs, and how it did. */
 function TestedBlock({ evidence }: { evidence: StatusEvidence }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   if (evidence.state !== "ok") {
     return <p className="hy-secondary">{t(evidence.state === "not_run" ? "testedNotRun" : "testedUnavailable")}</p>
   }
   return (
     <>
       <p className="hy-meta hy-num">
-        {t("testedOn", { date: formatDay(evidence.run_date, zone, language), runs: evidence.runs, model: evidence.model })}
+        {t("testedOn", { date: formatDay(evidence.run_date, zone), runs: evidence.runs, model: evidence.model })}
       </p>
       {evidence.conditions.map((c) => (
         <dl key={c.condition} className="hy-kv">
@@ -470,7 +470,7 @@ function TestedBlock({ evidence }: { evidence: StatusEvidence }) {
 }
 
 function StatusScreen() {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const resource = useResource<Status>("/status")
   return (
     <>
@@ -490,7 +490,7 @@ function StatusScreen() {
                 <dt>{t("status")}</dt>
                 <dd>{data.runtime.state === "running" ? t("runStateRunning") : t("runStateOther")}</dd>
                 <dt>{t("lastActive")}</dt>
-                <dd className="hy-num">{data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive")}</dd>
+                <dd className="hy-num">{data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone) : t("neverActive")}</dd>
                 {Object.entries(data.tasks).map(([name, count]) => (
                   <div key={name} className="contents">
                     <dt>{t(lookup(taskCountKeys, name) ?? "countOther")}</dt>
@@ -744,7 +744,7 @@ function PhoneStatusRows({ rows, title }: { rows: StatusRow[]; title: string }) 
 }
 
 function PhoneStatus() {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const resource = useResource<Status>("/status")
   return (
     <Sub title={t("statusTitle")}>
@@ -760,7 +760,7 @@ function PhoneStatus() {
               label={t("statusTitle")}
               rows={[
                 { label: t("status"), value: data.runtime.state === "running" ? t("runStateRunning") : t("runStateOther") },
-                { label: t("lastActive"), value: data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone, language) : t("neverActive") },
+                { label: t("lastActive"), value: data.runtime.last_tick ? formatInstant(data.runtime.last_tick, zone) : t("neverActive") },
                 ...Object.entries(data.tasks).map(([name, count]) => ({ label: t(lookup(taskCountKeys, name) ?? "countOther"), value: count })),
               ]}
             />
@@ -774,7 +774,7 @@ function PhoneStatus() {
                   ) : (
                     <>
                       <p className={`px-1 text-[14px] ${muted}`}>
-                        {t("testedOn", { date: formatDay(data.evidence.run_date, zone, language), runs: data.evidence.runs, model: data.evidence.model })}
+                        {t("testedOn", { date: formatDay(data.evidence.run_date, zone), runs: data.evidence.runs, model: data.evidence.model })}
                       </p>
                       {data.evidence.conditions.map((c) => (
                         <KV
@@ -803,7 +803,7 @@ function PhoneStatus() {
 }
 
 function PhoneSources() {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { sources: resource } = useApp()
   return (
     <Sub title={t("moreSources")}>
@@ -863,7 +863,7 @@ function PhoneSources() {
                     title={x.name}
                     subtitle={
                       <>
-                        {x.last_sync_at ? t("lastRead", { when: formatInstant(x.last_sync_at, zone, language) }) : t("neverRead")}
+                        {x.last_sync_at ? t("lastRead", { when: formatInstant(x.last_sync_at, zone) }) : t("neverRead")}
                         {x.problem ? <span className={`block ${strong}`}>{x.problem}</span> : null}
                       </>
                     }

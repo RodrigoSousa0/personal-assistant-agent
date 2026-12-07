@@ -48,7 +48,7 @@ export function FocusCard(props: {
   /** On a phone: open this approval in its sheet. */
   onAnswer?: (actionId: string) => void
 }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { lan } = useApp()
   const { features } = useFeatures()
   const phone = useLayout() === "phone"
@@ -102,7 +102,7 @@ export function FocusCard(props: {
   const task = focus.kind === "approval" ? null : focus.task
   const title = focus.kind === "approval" ? focus.approval.preview : focus.kind === "proposal" ? focus.task.title : (task?.title ?? focus.item.text)
   const Icon = focus.kind === "approval" ? ShieldCheck : focus.kind === "proposal" ? Lightbulb : focus.kind === "overdue" ? TriangleAlert : CalendarClock
-  const due = task ? formatDue(task, zone, language, t) : null
+  const due = task ? formatDue(task, zone, t) : null
 
   return frame(
     { by: "focus-title" },

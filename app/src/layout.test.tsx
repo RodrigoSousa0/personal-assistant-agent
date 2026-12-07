@@ -83,4 +83,12 @@ describe("shell layout", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })).toBeInTheDocument()
     expect(screen.queryByText("Pay the electricity bill")).toBeNull()
   })
+
+  test("a tablet-width Today is the computer's: one setup line and one page heading", async () => {
+    setViewport(800)
+    mockApi()
+    renderApp("#/today")
+    expect(await screen.findAllByTestId("setup-banner")).toHaveLength(1)
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1)
+  })
 })

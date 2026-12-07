@@ -86,7 +86,7 @@ const swap = {
 } as const
 
 function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevice) => Promise<void>; ref?: Ref<HTMLLIElement> }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const phone = useLayout() === "phone"
@@ -101,7 +101,7 @@ function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevic
   }
   const { device } = props
   const seen = device.last_seen_at
-    ? t("devicesSeen", { when: formatInstant(device.last_seen_at, zone, language) })
+    ? t("devicesSeen", { when: formatInstant(device.last_seen_at, zone) })
     : t("devicesNeverSeen")
   return (
     <motion.li
@@ -126,7 +126,7 @@ function DeviceRow(props: { device: PairedDevice; onRevoke: (device: PairedDevic
         </b>
         <br />
         <span className={phone ? `text-[14px] ${muted}` : "hy-meta"}>
-          {t("devicesPaired", { when: formatInstant(device.paired_at, zone, language) })} · {seen}
+          {t("devicesPaired", { when: formatInstant(device.paired_at, zone) })} · {seen}
         </span>
       </div>
       <AnimatePresence initial={false} mode="popLayout">

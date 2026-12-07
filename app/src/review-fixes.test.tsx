@@ -202,9 +202,9 @@ describe("lookups keyed by a server string find only the table's own keys", () =
     expect(lookup({ a: 1 }, name)).toBeUndefined()
     expect(refusalKey(new ApiError(409, "permission_denied", "", name))).toBe("refGeneral")
     expect(refusalKey(new ApiError(409, name, ""))).toBe("refGeneral")
-    expect(refusedLine(makeT("en"), name)).toBe(makeT("en")("turnRefused"))
+    expect(refusedLine(makeT(), name)).toBe(makeT()("turnRefused"))
     expect(
-      activityLine(makeT("en"), { stage: "tool", tool: name, calls_used: null, calls_cap: null, seconds: null, since: null }),
+      activityLine(makeT(), { stage: "tool", tool: name, calls_used: null, calls_cap: null, seconds: null, since: null }),
     ).toBe("Working")
   })
 
@@ -219,7 +219,7 @@ describe("lookups keyed by a server string find only the table's own keys", () =
 
 describe("parameters are expanded in one pass", () => {
   test("a value that contains another placeholder is not expanded again", () => {
-    const t = makeT("en")
+    const t = makeT()
     expect(t("steps", { used: "{cap}", cap: 8 })).toBe("{cap} of 8 steps")
     expect(t("steps", { used: 2, cap: "{used}" })).toBe("2 of {used} steps")
     expect(t("steps", { used: 2 })).toBe("2 of {cap} steps") // a missing parameter stays visible

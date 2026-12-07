@@ -220,7 +220,7 @@ describe("the activity line", () => {
   test("is written in the app's language", async () => {
     const { activityLine } = await import("@/screens/Chat")
     const { makeT } = await import("@/i18n")
-    expect(activityLine(makeT("en"), { ...turnQueued.activity!, stage: "waiting", seconds: null, calls_used: null })).toBe(
+    expect(activityLine(makeT(), { ...turnQueued.activity!, stage: "waiting", seconds: null, calls_used: null })).toBe(
       "Waiting for an earlier question",
     )
   })
