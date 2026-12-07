@@ -755,32 +755,64 @@
     max-width: 960px;
   }
 
-  /* Docked to the bottom edge like a native tab bar: the home indicator's inset is its own
-     padding, so the icons sit above it and the glass runs to the edge. */
+  /* Hyaline MobileShell: the one blurred bar at rest, floating 12px above the home indicator,
+     with a rim so the blur always has a visible edge. */
   .hy-tabbar {
-    background: color-mix(in srgb, var(--surface-overlay) 88%, transparent);
-    border: 0;
-    border-top: 1px solid var(--line);
-    border-radius: 0;
-    -webkit-backdrop-filter: blur(16px) saturate(1.4);
-    backdrop-filter: blur(16px) saturate(1.4);
-    height: calc(60px + env(safe-area-inset-bottom));
-    padding: 4px max(4px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left));
+    background: color-mix(in srgb, var(--surface-overlay) 92%, transparent);
+    border: 1px solid var(--glass-rim);
+    border-radius: 10px;
+    box-shadow: var(--shadow-overlay);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    height: 68px;
+    padding: 0 4px;
+  }
+
+  /* The centre action: MobileShell's accent circle, lifted half out of the bar and cut out of it
+     by a ring of the field, so it reads as the one verb and not a sixth place. */
+  .jc-tab-action {
+    justify-self: center;
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    margin-top: -22px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--on-accent);
+    box-shadow:
+      0 0 0 5px var(--canvas),
+      0 10px 24px color-mix(in srgb, var(--accent) 28%, transparent);
+    transition: transform 120ms var(--ease-out);
+  }
+
+  .jc-tab-action svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .jc-tab-action:active {
+    transform: scale(0.94);
+  }
+
+  .jc-tab-action:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 4px;
   }
 
   .hy-tabbar__item svg {
     padding: 4px 16px;
   }
 
-  /* The docked tab bar is 60px plus the home indicator's inset: the page ends that far up plus a
-     breath, so its last row is never under the bar (real-phone test). */
+  /* The floating tab bar is 68px tall and sits max(12px, the safe area) above the bottom edge: the
+     page ends that far up plus a breath, so its last row is never under the bar (real-phone test). */
   .jc-clear-tabbar {
-    --jc-tabbar-clear: calc(60px + env(safe-area-inset-bottom) + 24px);
+    --jc-tabbar-clear: calc(68px + max(12px, env(safe-area-inset-bottom)) + 28px);
     padding-bottom: var(--jc-tabbar-clear);
   }
 
   .jc-clear-tabbar--chat {
-    --jc-tabbar-clear: calc(60px + env(safe-area-inset-bottom) + 8px);
+    --jc-tabbar-clear: calc(68px + max(12px, env(safe-area-inset-bottom)) + 12px);
   }
 
   /* While the owner types in the chat on a phone the keyboard is up: the tab bar steps aside and
@@ -2716,6 +2748,186 @@
     scroll-padding-inline: 16px;
   }
 
+  /* ------------------------------------------------- phone: Today */
+  /* John's state as an island (KokonutUI's status island in Hyaline dress): a pill on the field
+     with a live dot. The dot breathes only while John runs, and not under reduced motion. */
+  .jc-island {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    height: 32px;
+    padding: 0 12px 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--jc-cell, var(--surface-raised));
+    font: 500 14px/1 var(--font-text);
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .jc-island::before {
+    content: "";
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warning);
+  }
+
+  .jc-island[data-tone="positive"]::before {
+    background: var(--positive);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--positive) 50%, transparent);
+    animation: jc-breathe 2.4s var(--ease-out) infinite;
+  }
+
+  @keyframes jc-breathe {
+    70% {
+      box-shadow: 0 0 0 6px color-mix(in srgb, var(--positive) 0%, transparent);
+    }
+  }
+
+  /* The bar's lead slot is a paragraph; the island inside it keeps its own type. */
+  [data-layout="phone"] .jc-eyebrow:has(.jc-island) {
+    margin-left: -4px;
+  }
+
+  .jc-cells {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .jc-cells__title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 4px;
+    font: 600 14px/1.3 var(--font-text);
+    color: var(--ink-muted);
+  }
+
+  .jc-cells .hy-cells {
+    padding: 0;
+  }
+
+  .jc-cells .hy-cellrow:last-child,
+  .jc-cells .hy-list__row:last-child {
+    border-bottom: 0;
+  }
+
+  .jc-cells .hy-cellrow[data-tone="danger"] .jc-cell-icon {
+    color: var(--danger);
+  }
+
+  .jc-cells .hy-cellrow[data-tone="warning"] .jc-cell-icon {
+    color: var(--warning);
+  }
+
+  .jc-cell-count {
+    flex: none;
+    min-width: 28px;
+    font: 600 18px/1 var(--font-text);
+    text-align: right;
+    color: var(--ink);
+  }
+
+  .hy-cellrow[data-tone="danger"] .jc-cell-count {
+    color: var(--danger);
+  }
+
+  .jc-cell-more {
+    justify-content: center;
+    min-height: 48px;
+    font-size: 14px;
+    color: var(--accent-text);
+  }
+
+  /* Coming up: a time that hangs in its own column, the thing beside it (a schedule, not a feed). */
+  .jc-agenda {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+    min-height: 56px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .jc-agenda:last-child {
+    border-bottom: 0;
+  }
+
+  .jc-agenda__time {
+    flex: none;
+    width: 3.2em;
+    font: 600 16px/1.35 var(--font-text);
+    color: var(--ink);
+  }
+
+  .jc-agenda[data-kind="approval"] .jc-agenda__time {
+    color: var(--warning);
+  }
+
+  .jc-agenda__what {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 16px;
+    color: var(--ink);
+  }
+
+  .jc-closing {
+    padding: 4px 0 8px;
+    text-align: center;
+    font-size: 14px;
+    color: var(--ink-muted);
+  }
+
+  /* The phone's focus card is the screen's largest object (Hyaline MobileHome "the one thing"). */
+  [data-layout="phone"] [data-testid="focus-card"] {
+    padding: 18px;
+  }
+
+  /* "Open the task" is a real button on a phone, sharing the row with the task's own actions. */
+  [data-layout="phone"] [data-testid="focus-card"] .hy-row > a.hy-btn--ghost {
+    flex: 1 1 auto;
+    background: var(--glass-control);
+    border: 1px solid var(--line);
+  }
+
+  [data-layout="phone"] .john-focus-title {
+    font-size: 22px;
+    line-height: 1.2;
+  }
+
+  /* Sheets rise from the bottom on a phone (KokonutUI's smooth drawer, Hyaline BottomSheet): the
+     thumb is already there, and the page above stays in view. */
+  /* Sheets are portaled to the body, outside the shell's data-layout, so this goes by width. */
+  @media (max-width: 719.98px) {
+    .jc-sheet {
+      top: auto;
+      left: 0;
+      width: 100%;
+      max-height: 92dvh;
+      padding-top: 0;
+      border-left: 0;
+      border-top: 1px solid var(--glass-rim);
+      border-radius: 10px 10px 0 0;
+      animation-name: jc-drawer-in;
+      animation-duration: 240ms;
+    }
+  }
+
+  @keyframes jc-drawer-in {
+    from {
+      transform: translateY(24px);
+      opacity: 0;
+    }
+  }
+
   /* ------------------------------------------------- reduced motion */
   @media (prefers-reduced-motion: reduce) {
     /* No filling: the ring shows full while the press is held, and the timing is the same. */
@@ -2737,8 +2949,9 @@
     .jc-sheet,
     .jc-sheet-scrim,
     .john-sheet-in,
-    .jc-eyebrow[data-bar="true"] {
-      animation: jc-fade 1ms linear;
+    .jc-eyebrow[data-bar="true"],
+    .jc-island[data-tone="positive"]::before {
+      animation: none;
     }
 
     [data-layout="phone"] :is(.hy-btn, .jc-suggest > button, .jc-seg > button):active:not(:disabled),

@@ -116,6 +116,10 @@ function Sidebar({ rail }: { rail: boolean }) {
   )
 }
 
+// On a phone the chat is the centre action, between two places on each side.
+const phoneOrder: Place[] = ["today", "tasks", "chat", "memory", "more"]
+const phonePlaces = [...places].sort((a, b) => phoneOrder.indexOf(a.place) - phoneOrder.indexOf(b.place))
+
 // The places with a selection to show beside the list. The agents' activity lives under Advanced.
 const detailed = new Set<Place>(["today", "memory"])
 
@@ -143,6 +147,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const { reducedMotion } = useContext(MotionConfigContext)
   const { t } = useI18n()
   const { rail, needs } = useApp()
+  const chatState = useChat()
   const attention = needs ?? 0
   const [target, setTarget] = useState<HTMLElement | null>(null)
   // A pushed screen (a More page, a task) has its own heading and a way back.
@@ -204,17 +209,31 @@ export function Shell({ children }: { children: ReactNode }) {
         )}
       </InspectorContext.Provider>
       {layout === "phone" ? (
-        <nav className="hy-tabbar jc-tabbar fixed inset-x-0 bottom-0 z-30" aria-label={t("main")}>
-          {places.map(({ place, label, icon: Icon }) => (
-            <a key={place} href={hrefFor(place)} className="hy-tabbar__item min-h-12" aria-current={route.place === place ? "page" : undefined}>
-              <span className="jc-tab-icon">
-                {route.place === place ? <Pill id="jc-pill-tab" className="jc-tab-pill" /> : null}
-                <Icon aria-hidden="true" />
-              </span>
-              {t(label)}
-              {place === "today" && attention > 0 ? <span className="jc-tab-count" data-testid="tab-count"><span className="sr-only">, </span>{attention}</span> : null}
-            </a>
-          ))}
+        // Hyaline MobileShell: four places and the app's one verb, telling John something, as the
+        // centre action, so the chat is never more than one tap away.
+        <nav className="hy-tabbar jc-tabbar fixed right-[max(12px,env(safe-area-inset-right))] bottom-[max(12px,env(safe-area-inset-bottom))] left-[max(12px,env(safe-area-inset-left))] z-30" aria-label={t("main")}>
+          {phonePlaces.map(({ place, label, icon: Icon }) => {
+            const current = route.place === place ? "page" : undefined
+            if (place === "chat") {
+              return (
+                // Like the old Ask John button: the chat opens with its box focused, ready to type.
+                <a key={place} href={hrefFor(place)} className="jc-tab-action min-h-12" aria-current={current} onClick={() => chatState.requestFocus()}>
+                  <Icon aria-hidden="true" />
+                  <span className="sr-only">{t(label)}</span>
+                </a>
+              )
+            }
+            return (
+              <a key={place} href={hrefFor(place)} className="hy-tabbar__item min-h-12" aria-current={current}>
+                <span className="jc-tab-icon">
+                  {current ? <Pill id="jc-pill-tab" className="jc-tab-pill" /> : null}
+                  <Icon aria-hidden="true" />
+                </span>
+                {t(label)}
+                {place === "today" && attention > 0 ? <span className="jc-tab-count" data-testid="tab-count"><span className="sr-only">, </span>{attention}</span> : null}
+              </a>
+            )
+          })}
         </nav>
       ) : null}
     </div>

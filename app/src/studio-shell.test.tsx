@@ -11,7 +11,7 @@ afterEach(() => {
 })
 
 describe("shell and header", () => {
-  test("at 375px: five places, Search, Refresh and Theme, no bell and nothing wider than the screen", async () => {
+  test("at 375px: five places, Search, no bell and nothing wider than the screen", async () => {
     setViewport(375)
     mockApi()
     renderApp("#/today")
@@ -19,16 +19,14 @@ describe("shell and header", () => {
     const bar = screen.getByRole("navigation", { name: "Main places" })
     expect(within(bar).getAllByRole("link").map((a) => a.textContent)).toEqual([
       "Today",
-      "Chat",
       "Tasks",
+      "Chat",
       "Memory",
       "More",
     ])
     const tools = screen.getByRole("toolbar", { name: "Tools" })
-    expect(within(tools).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
-      "Search",
-      "Switch theme",
-    ])
+    // A phone's bar holds at most two actions (MobileShell); the theme is in More > Settings.
+    expect(within(tools).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Search"])
     expect(screen.queryByRole("button", { name: /bell|remind|notification/i })).toBeNull()
     expect(shell).toHaveClass("w-full", "max-w-full", "overflow-x-clip")
     // Tap targets of 48px on a phone.

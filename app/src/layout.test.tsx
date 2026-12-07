@@ -5,10 +5,10 @@ import { mockApi, renderApp } from "@/test/helpers"
 
 // Acceptance 2: the same components lay out as a tab bar on a phone and a sidebar on a desktop.
 
-const places = ["Today", "Chat", "Tasks", "Memory", "More"]
+const places = ["Today", "Chat", "Tasks", "Memory", "More"] // the desktop and tablet order
 
 describe("shell layout", () => {
-  test("at 375px the tab bar shows five places and there is no sidebar", async () => {
+  test("at 375px the tab bar shows four places and the chat as its centre action, and no sidebar", async () => {
     setViewport(375)
     mockApi()
     const { container } = renderApp("#/today")
@@ -16,7 +16,8 @@ describe("shell layout", () => {
     expect(shell).toHaveAttribute("data-layout", "phone")
     const bar = screen.getByRole("navigation", { name: "Main places" })
     expect(bar).toHaveClass("hy-tabbar")
-    expect(within(bar).getAllByRole("link").map((a) => a.textContent)).toEqual(places)
+    expect(within(bar).getAllByRole("link").map((a) => a.textContent)).toEqual(["Today", "Tasks", "Chat", "Memory", "More"])
+    expect(within(bar).getByRole("link", { name: "Chat" })).toHaveClass("jc-tab-action")
     expect(container.querySelector(".hy-sidebar")).toBeNull()
     expect(container.querySelector(".hy-nav")).toBeNull()
     // The shell never grows wider than the viewport, so nothing scrolls sideways.

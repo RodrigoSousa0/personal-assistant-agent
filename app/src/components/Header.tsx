@@ -95,6 +95,8 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
     <div className="hy-row shrink-0 flex-nowrap gap-1" role="toolbar" aria-label={t("tools")}>
       {props.place === "today" ? <TodayReadAloud square={square} /> : null}
       {phone ? <Tip label={t("search")}>{search}</Tip> : search}
+      {/* MobileShell allows two actions in a phone's bar; the theme lives in More > Settings. */}
+      {phone ? null : (
       <Tip label={t("switchTheme")} align="end">
         <button
           type="button"
@@ -105,26 +107,49 @@ export function Header(props: { place: Place; hideTitle: boolean }) {
           {theme === "dusk" ? <Moon aria-hidden="true" /> : <Sun aria-hidden="true" />}
         </button>
       </Tip>
+      )}
     </div>
   )
 
-  const meta = (
-    <p className="jc-header__meta">
-      <span>{formatDay(date, zone, language)}</span>
-      {me.data ? (
-        <span className="john-status" data-tone={me.data.run_state === "running" && me.data.model !== "unavailable" ? "positive" : "warning"} data-testid="run-state">
+  const state = me.data ? (
+    <span
+      className={phone ? "jc-island" : "john-status"}
+      data-tone={me.data.run_state === "running" && me.data.model !== "unavailable" ? "positive" : "warning"}
+      data-testid="run-state"
+    >
+      {phone ? (
+        // The island has a phone's width to share with two buttons: the sidebar's short words.
+        <>
+          <span translate="no">{t("appName")}</span>
+          {" · "}
+          {me.data.run_state === "running" ? t("barRunning") : t("barStopped")}
+          {" · "}
+          {me.data.run_state === "running" && me.data.model === "unavailable" ? t("runModelDown") : me.data.provider === "anthropic" ? t("barClaude") : t("barLocal")}
+        </>
+      ) : (
+        <>
           {me.data.run_state === "running" ? t("runStateRunning") : t("runStateOther")}
           {" · "}
           {me.data.run_state === "running" && me.data.model === "unavailable" ? t("runModelDown") : whereRan(t, me.data.provider, me.data.origin === "lan")}
-        </span>
-      ) : null}
+        </>
+      )}
+    </span>
+  ) : null
+
+  // On a phone John's state is the island in Today's bar, so the line under the title is the date.
+  const meta = (
+    <p className="jc-header__meta">
+      <span>{formatDay(date, zone, language)}</span>
+      {phone ? null : state}
     </p>
   )
 
   // On a phone only Today keeps the greeting and the status line; elsewhere they push the content
   // below the fold. The chat's title lives in the bar, so the thread keeps its height.
   const bar = phone && chat ? <h1 className="jc-eyebrow" data-bar="true">{title}</h1> : null
-  const lead = props.hideTitle ? null : scrolled !== null ? scrolled : phone && props.place !== "today" ? null : eyebrow
+  // A phone's Today bar leads with the island (KokonutUI's status island, in Hyaline): whether John is
+  // running is the first thing to know when the app opens.
+  const lead = props.hideTitle ? null : scrolled !== null ? scrolled : !phone ? eyebrow : props.place === "today" ? state : null
 
   return (
     <header className="jc-header" data-testid="header">
