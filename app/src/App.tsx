@@ -15,7 +15,7 @@ import { SignedOut } from "@/components/SignedOut"
 import { I18nProvider } from "@/i18n"
 import { AppContext, type AppContextValue } from "@/lib/app-context"
 import { useRoute, type MoreSub } from "@/lib/route"
-import { failingSources, needsYou, nextExpiry } from "@/lib/today"
+import { failingSources, needsYou } from "@/lib/today"
 import { clearPreferences, useAppearance, writePlace } from "@/lib/theme"
 import { useNow } from "@/lib/useNow"
 import { ChatProvider } from "@/state/chat"
@@ -83,8 +83,8 @@ function Workspace({ me, appearance, signOut }: WorkspaceProps) {
 
   // The tab title carries the count, so it is visible without opening the app.
   // One count, from the list the Today screen shows. Until the lists have loaded, the server's.
-  // Re-read while an approval is open, so one that expires leaves the count without a refresh.
-  const now = useNow(15_000, nextExpiry(inbox.data)).getTime()
+  // Re-read always, so an approval that expires leaves the count without a refresh.
+  const now = useNow(15_000).getTime()
   const listed =
     inbox.data !== null && tasks.data !== null
       ? needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data), now).length
@@ -204,7 +204,7 @@ export function App({ bootstrap = none }: { bootstrap?: Promise<SessionStart> })
   return (
     // "Simpler look" also stills motion: transforms and layout jumps settle at once, as under the OS setting.
     <MotionConfig reducedMotion={appearance.solid ? "always" : "user"}>
-      <I18nProvider language={me.data?.language} zone={me.data?.zone}>
+      <I18nProvider zone={me.data?.zone}>
         <ErrorBoundary>
           {signedOut ? (
             <SignedOut />

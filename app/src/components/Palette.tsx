@@ -65,7 +65,13 @@ export function Palette(props: { onClose: () => void; opener: Element | null }) 
   useEffect(() => {
     input.current?.focus()
     return () => {
-      if (opener instanceof HTMLElement) opener.focus()
+      // An opener the chosen place took away cannot have the focus back: the page's main can.
+      const restore = () => (opener instanceof HTMLElement && opener.isConnected ? opener : document.getElementById("main"))?.focus()
+      restore()
+      // A place change remounts the page after this cleanup: try again once it has.
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) restore()
+      })
     }
   }, [opener])
 
@@ -149,7 +155,7 @@ export function Palette(props: { onClose: () => void; opener: Element | null }) 
     } else if (event.key === "ArrowUp") {
       event.preventDefault()
       setActive((current - 1 + entries.length) % entries.length)
-    } else if (event.key === "Enter") {
+    } else if (event.key === "Enter" && !event.nativeEvent.isComposing) {
       event.preventDefault()
       entries[current]?.run()
     }
@@ -187,7 +193,7 @@ export function Palette(props: { onClose: () => void; opener: Element | null }) 
             }}
             onKeyDown={onInputKey}
           />
-          <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-11 md:min-h-8" onClick={onClose}>
+          <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-11 lg:min-h-8" onClick={onClose}>
             {t("close")}
           </button>
         </div>
@@ -220,6 +226,9 @@ export function Palette(props: { onClose: () => void; opener: Element | null }) 
             )
           })}
         </ul>
+        <p className="sr-only" role="status" aria-live="polite">
+          {entries.length === 0 ? t("noResultsTitle", { q: query.trim() }) : entries.length === 1 ? t("paletteResultOne") : t("paletteResults", { n: entries.length })}
+        </p>
         <div className="hy-cmd__foot">
           <span>{t("paletteHelp")}</span>
         </div>

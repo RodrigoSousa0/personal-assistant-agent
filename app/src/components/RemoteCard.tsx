@@ -3,6 +3,8 @@ import { api } from "@/api/client"
 import { setup } from "@/api/setup"
 import { useI18n } from "@/i18n"
 import { HeldCard } from "@/screens/setup/common"
+import { useLayout } from "@/lib/layout"
+import * as kit from "@/phone/ui"
 
 interface RemoteStatus {
   installed: boolean
@@ -18,6 +20,7 @@ interface RemoteStatus {
  * commands, nothing here chooses them.
  */
 export function RemoteCard() {
+  const phone = useLayout() === "phone"
   const { t } = useI18n()
   const [status, setStatus] = useState<RemoteStatus | null>(null)
   const [held, setHeld] = useState<string | null>(null)
@@ -73,11 +76,11 @@ export function RemoteCard() {
       {status.on && status.name !== null ? <p className="hy-secondary text-ink">{t("remoteOnAt", { name: status.name })}</p> : null}
       {held !== null ? <HeldCard id={held} what={t("remoteRunsThis")} /> : null}
       {status.on ? (
-        <button type="button" className="hy-btn min-h-12 md:min-h-10" disabled={busy} onClick={() => void ask("off")}>
+        <button type="button" className={phone ? kit.btn.secondary : "hy-btn min-h-12 lg:min-h-10"} disabled={busy} onClick={() => void ask("off")}>
           {t("remoteTurnOff")}
         </button>
       ) : (
-        <button type="button" className="hy-btn hy-btn--primary min-h-12 md:min-h-10" disabled={busy || !ready} onClick={() => void ask("on")}>
+        <button type="button" className={phone ? kit.btn.primary : "hy-btn hy-btn--primary min-h-12 lg:min-h-10"} disabled={busy || !ready} onClick={() => void ask("on")}>
           {t("remoteTurnOn")}
         </button>
       )}

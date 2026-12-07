@@ -63,6 +63,8 @@ export default defineConfig(({ mode }) => ({
         // stay scanned.
         manualChunks(id) {
           if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return "vendor-react"
+          // Other libraries apart too, so no built file passes the 500 KB repository limit.
+          if (/[\\/]node_modules[\\/]/.test(id)) return "vendor"
           return undefined
         },
       },

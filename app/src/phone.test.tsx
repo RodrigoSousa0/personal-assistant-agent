@@ -312,15 +312,6 @@ describe("idea 14: read Today aloud", () => {
     expect(screen.getByRole("button", { name: "Read aloud" })).toBeInTheDocument()
   })
 
-  test("it speaks in the app's language", async () => {
-    mockApi(withFeatures(ALL, { language: "pt" }))
-    renderApp("#/today")
-    fireEvent.click(await screen.findByRole("button", { name: "Ler em voz alta" }))
-    const utterance = speak.mock.calls[0]?.[0] as Utterance
-    expect(utterance.lang).toBe("pt-PT")
-    expect(utterance.text).toMatch(/^(Bom dia|Boa tarde|Boa noite)\./)
-  })
-
   test("it is hidden where the browser has no speech synthesis", async () => {
     vi.unstubAllGlobals()
     mockApi(withFeatures(ALL))
@@ -330,7 +321,7 @@ describe("idea 14: read Today aloud", () => {
   })
 
   test("at most ten titles are spoken, each once, and a count of zero or one has its own words", () => {
-    const t = makeT("en")
+    const t = makeT()
     const titles = Array.from({ length: 15 }, (_, i) => `Task ${i}`)
     const text = spokenToday(t, "Good morning", 15, [...titles, "Task 0"])
     expect(text.match(/Task \d+\./g)).toHaveLength(MAX_SPOKEN)
@@ -620,6 +611,23 @@ describe("the contract's fields", () => {
     mockApi({ "/tasks/obl_trip01/trail": ok({ schema: 1, awaiting: closure }) })
     renderApp("#/tasks/obl_trip01")
     expect(await screen.findByTestId("closes-when")).toHaveTextContent(line)
+  })
+
+  test("the due date reads as a day, never as the stored ISO text", async () => {
+    // The server sends either a stored date or its own words ("by 24 Dec"); only the date is reformatted.
+    const base = taskDetails.obl_trip01 as TaskDetail
+    mockApi({ "/tasks/obl_trip01": ok({ ...base, why: { ...base.why, due: "2026-12-24" } }) })
+    renderApp("#/tasks/obl_trip01")
+    const title = await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })
+    expect(title.nextElementSibling).toHaveTextContent("Thu 24 Dec")
+    expect(title.nextElementSibling).not.toHaveTextContent("2026-12-24")
+  })
+
+  test("a due the server already worded stays as sent", async () => {
+    mockApi()
+    renderApp("#/tasks/obl_trip01")
+    const title = await screen.findByRole("heading", { level: 1, name: "Christmas trip to Lisbon" })
+    expect(title.nextElementSibling).toHaveTextContent("by 24 Dec")
   })
 
   test.each([

@@ -53,13 +53,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <div className="hy-toast__body">
               <p className="hy-toast__title break-words">{toast.text}</p>
               {toast.action?.href ? (
-                <a href={toast.action.href} className="hy-secondary inline-flex min-h-11 w-fit items-center text-ink underline underline-offset-4 md:min-h-0" onClick={dismiss}>
+                <a href={toast.action.href} className="hy-secondary inline-flex min-h-11 w-fit items-center text-ink underline underline-offset-4 lg:min-h-0" onClick={dismiss}>
                   {toast.action.label}
                 </a>
               ) : toast.action ? (
                 <button
                   type="button"
-                  className="hy-secondary inline-flex min-h-11 w-fit items-center text-ink underline underline-offset-4 md:min-h-0"
+                  className="hy-secondary inline-flex min-h-11 w-fit items-center text-ink underline underline-offset-4 lg:min-h-0"
                   onClick={() => {
                     dismiss()
                     toast.action?.onClick?.()
@@ -72,7 +72,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <Tip label={t("dismissToast")} align="end" side="top">
               <button
                 type="button"
-                className="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-11 shrink-0 md:size-8"
+                className="hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-11 shrink-0 lg:size-8"
                 onClick={dismiss}
                 aria-label={t("dismissToast")}
               >

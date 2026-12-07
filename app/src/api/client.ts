@@ -158,14 +158,17 @@ export async function exchangeLoginCode(code: string): Promise<void> {
  * The answer's token is stored by `api()` like a session token; the key stays on this phone. */
 export async function pairDevice(code: string, secret: Uint8Array, label: string): Promise<void> {
   const key = deviceKey(secret)
-  clearToken() // an older token must not pass for this pairing's
-  const answer = await api<{ device_id?: unknown } | null>("/pair", {
+  // A refused pairing keeps whatever token this browser already had: `api()` writes the new one only
+  // on success, so the answer itself (not storage, which may hold an older token) proves it came.
+  const answer = await api<{ device_id?: unknown; token?: unknown } | null>("/pair", {
     method: "POST",
     json: { code, label, proof: pairProof(key, code, label) },
   })
   const id = answer?.device_id
-  if (typeof id !== "string" || id === "" || readToken() === null) {
-    clearToken()
+  const token = answer?.token
+  if (typeof id !== "string" || id === "" || typeof token !== "string" || token === "") {
+    // a new token without a device id is useless here: no key signs for it
+    if (typeof token === "string" && token !== "") clearToken()
     throw new ApiError(0, "source_unavailable", "")
   }
   writeDevice(id, key)

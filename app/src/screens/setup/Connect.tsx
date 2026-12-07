@@ -8,7 +8,7 @@ import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatInstant } from "@/lib/format"
 import { Qr } from "../Devices"
-import { asError, Done, HeldCard, JobFailed, Panel, Problem, SetupPage, setupHref, useJob } from "./common"
+import { asError, Done, HeldCard, JobFailed, Panel, Problem, SetupPage, setupHref, useJob, useOnce } from "./common"
 
 /** Connect Gmail and Calendar: the client file, the consent in this computer's browser, recheck
  * and disconnect. */
@@ -24,29 +24,37 @@ export function GoogleSetup() {
   const recheck = useJob<{ removed: number }>()
   const [target, setTarget] = useState("")
   const [removeSignin, setRemoveSignin] = useState(false)
-  const [held, setHeld] = useState<string | null>(null)
+  // The sentence above the card says what was asked for, not what the controls show now.
+  const [held, setHeld] = useState<{ id: string; name: string; signin: boolean } | null>(null)
   const [heldError, setHeldError] = useState<ApiError | null>(null)
+  const importing = useOnce()
+  const disconnecting = useOnce()
   const names = sources.data?.sources.map((s) => s.name) ?? []
   const chosen = target || names[0] || ""
 
-  const importClient = async (event: FormEvent) => {
+  const importClient = (event: FormEvent) => {
     event.preventDefault()
-    setPathError(null)
-    try {
-      await setup.googleClient(path.trim())
-      setStored(true)
-    } catch (error) {
-      setPathError(asError(error))
-    }
+    void importing.run(async () => {
+      setPathError(null)
+      try {
+        await setup.googleClient(path.trim())
+        setStored(true)
+      } catch (error) {
+        setPathError(asError(error))
+      }
+    })
   }
-  const disconnect = async () => {
-    setHeldError(null)
-    try {
-      setHeld((await setup.disconnect(chosen, removeSignin)).confirmation_id)
-    } catch (error) {
-      setHeldError(asError(error))
-    }
-  }
+  const disconnect = () =>
+    disconnecting.run(async () => {
+      setHeldError(null)
+      const name = chosen
+      const signin = removeSignin
+      try {
+        setHeld({ id: (await setup.disconnect(name, signin)).confirmation_id, name, signin })
+      } catch (error) {
+        setHeldError(asError(error))
+      }
+    })
 
   return (
     <SetupPage title={t("setupGoogle")} hint={t("setupGoogleHint")}>
@@ -57,7 +65,7 @@ export function GoogleSetup() {
           <input type="checkbox" checked={replace} onChange={(event) => setReplace(event.target.checked)} />
           <span>{t("setupReplaceAccount")}</span>
         </label>
-        <button type="button" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" disabled={consent.busy} onClick={() => void consent.start(() => setup.googleConsent(replace))}>
+        <button type="button" className="hy-btn hy-btn--primary min-h-12 w-fit lg:min-h-10" disabled={consent.busy} onClick={() => void consent.start(() => setup.googleConsent(replace))}>
           <Link2 aria-hidden="true" />
           {consent.busy ? t("setupConsentWaiting") : t("setupOpenConsent")}
         </button>
@@ -66,7 +74,7 @@ export function GoogleSetup() {
         <Problem error={consent.error} />
       </Panel>
       <Panel label={t("setupGoogleClient")}>
-        <form className="hy-field" onSubmit={(event) => void importClient(event)}>
+        <form className="hy-field" onSubmit={importClient}>
           <label className="hy-field__label" htmlFor={pathId}>
             {t("setupGoogleClient")}
           </label>
@@ -83,7 +91,7 @@ export function GoogleSetup() {
                 setStored(false)
               }}
             />
-            <button type="submit" className="hy-btn hy-btn--primary min-h-12 md:min-h-10" disabled={path.trim() === ""}>
+            <button type="submit" className="hy-btn hy-btn--primary min-h-12 lg:min-h-10" disabled={path.trim() === "" || importing.busy}>
               {t("setupImport")}
             </button>
           </div>
@@ -94,7 +102,7 @@ export function GoogleSetup() {
       <Panel label={t("setupRecheck")}>
         <p className="hy-title">{t("setupRecheck")}</p>
         <p className="hy-secondary">{t("setupRecheckHint")}</p>
-        <button type="button" className="hy-btn min-h-12 w-fit md:min-h-10" disabled={recheck.busy} onClick={() => void recheck.start(setup.recheckMail)}>
+        <button type="button" className="hy-btn min-h-12 w-fit lg:min-h-10" disabled={recheck.busy} onClick={() => void recheck.start(setup.recheckMail)}>
           {recheck.busy ? t("setupWorking") : t("setupRecheckRun")}
         </button>
         {recheck.job?.state === "done" && recheck.job.result ? <Done>{t("setupRemoved", { n: recheck.job.result.removed })}</Done> : null}
@@ -120,11 +128,11 @@ export function GoogleSetup() {
             <input type="checkbox" checked={removeSignin} onChange={(event) => setRemoveSignin(event.target.checked)} />
             <span>{t("setupRemoveSignin")}</span>
           </label>
-          <button type="button" className="hy-btn hy-btn--danger min-h-12 w-fit md:min-h-10" onClick={() => void disconnect()}>
+          <button type="button" className="hy-btn hy-btn--danger min-h-12 w-fit lg:min-h-10" disabled={disconnecting.busy} onClick={() => void disconnect()}>
             {t("setupDisconnectRun")}
           </button>
           <Problem error={heldError} />
-          {held ? <HeldCard id={held} what={t(removeSignin ? "setupWhatDisconnectSignin" : "setupWhatDisconnect", { name: chosen })} /> : null}
+          {held ? <HeldCard id={held.id} what={t(held.signin ? "setupWhatDisconnectSignin" : "setupWhatDisconnect", { name: held.name })} /> : null}
         </Panel>
       ) : null}
     </SetupPage>
@@ -143,7 +151,7 @@ export function WhatsAppPair() {
         {linked ? (
           <>
             <Done>{t("setupWhatsAppLinked")}</Done>
-            <a href={setupHref("whatsapp-chats")} className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10">
+            <a href={setupHref("whatsapp-chats")} className="hy-btn hy-btn--primary min-h-12 w-fit lg:min-h-10">
               {t("setupChooseChats")}
             </a>
           </>
@@ -163,7 +171,7 @@ export function WhatsAppPair() {
                 </p>
               ) : null}
               {pair.busy ? null : (
-                <button type="button" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" onClick={() => void pair.start(setup.whatsappPair)}>
+                <button type="button" className="hy-btn hy-btn--primary min-h-12 w-fit lg:min-h-10" onClick={() => void pair.start(setup.whatsappPair)}>
                   <MessageCircle aria-hidden="true" />
                   {pair.job || pair.error ? t("setupTryAgain") : t("setupWhatsAppStart")}
                 </button>
@@ -212,7 +220,7 @@ function ChatRow(props: { chat: WhatsAppChat; onHeld: (held: { id: string; name:
       {chat.excluded ? (
         <button
           type="button"
-          className="hy-btn hy-btn--ghost min-h-12 md:min-h-9"
+          className="hy-btn hy-btn--ghost min-h-12 lg:min-h-9"
           disabled={busy}
           aria-label={t("setupForgetChatLabel", { name: chat.name })}
           onClick={() => void send(true, true)}
@@ -258,18 +266,20 @@ export function WhatsAppChats() {
 
 /** Telegram pairing requests: approving one (or replacing the paired account) goes through the card. */
 export function TelegramSetup() {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const resource = useResource<TelegramPairing>("/setup/telegram/pairing")
   const [held, setHeld] = useState<string | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
-  const approve = async (code: string, replace: boolean) => {
-    setError(null)
-    try {
-      setHeld((await setup.telegramApprove(code, replace)).confirmation_id)
-    } catch (caught) {
-      setError(asError(caught))
-    }
-  }
+  const approving = useOnce()
+  const approve = (code: string, replace: boolean) =>
+    approving.run(async () => {
+      setError(null)
+      try {
+        setHeld((await setup.telegramApprove(code, replace)).confirmation_id)
+      } catch (caught) {
+        setError(asError(caught))
+      }
+    })
   return (
     <SetupPage title={t("setupTelegram")} hint={t("setupTelegramHint")}>
       <Problem error={error} />
@@ -283,7 +293,7 @@ export function TelegramSetup() {
             {data.requests.length === 0 ? (
               <p className="hy-meta">{t("setupTelegramNoRequests")}</p>
             ) : (
-              <ul className="hy-list overflow-clip rounded-lg border border-line">
+              <ul className="hy-list overflow-clip border border-line">
                 {data.requests.map((request) => (
                   <li key={request.code} className="hy-list__row flex-wrap items-center gap-3 px-3">
                     <div className="hy-list__body min-w-0">
@@ -295,11 +305,11 @@ export function TelegramSetup() {
                       </span>
                       <br />
                       <span className="hy-meta">
-                        {t("setupAskedAt", { when: formatInstant(request.asked_at, zone, language) })} ·{" "}
-                        {t("setupExpiresAt", { when: formatInstant(request.expires_at, zone, language) })}
+                        {t("setupAskedAt", { when: formatInstant(request.asked_at, zone) })} ·{" "}
+                        {t("setupExpiresAt", { when: formatInstant(request.expires_at, zone) })}
                       </span>
                     </div>
-                    <button type="button" className="hy-btn hy-btn--primary min-h-12 md:min-h-9" onClick={() => void approve(request.code, data.paired !== null)}>
+                    <button type="button" className="hy-btn hy-btn--primary min-h-12 lg:min-h-9" disabled={approving.busy} onClick={() => void approve(request.code, data.paired !== null)}>
                       {data.paired ? t("setupTelegramReplace") : t("setupTelegramApprove")}
                     </button>
                   </li>

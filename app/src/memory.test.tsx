@@ -225,15 +225,6 @@ describe("Memory", () => {
     expect(within(skills).getByText("Change these in More › Advanced")).toBeInTheDocument()
   })
 
-  test("the server's source phrases are said in Portuguese, an unknown one as sent", () => {
-    const pt = makeT("pt")
-    expect(sourceLabel(pt, "your message in the app")).toBe("a tua mensagem na app")
-    expect(sourceLabel(pt, "a contact's WhatsApp message")).toBe("uma mensagem de um contacto no WhatsApp")
-    expect(sourceLabel(pt, "your Gmail message")).toBe("a tua mensagem do Gmail")
-    expect(sourceLabel(pt, "a source that is gone")).toBe("uma fonte que já não existe")
-    expect(sourceLabel(pt, "something new")).toBe("something new")
-  })
-
   test("the summary counts each note once: kept plus managed is the note count", async () => {
     mockApi()
     renderApp("#/memory")

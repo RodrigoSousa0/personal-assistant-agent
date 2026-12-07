@@ -1,5 +1,7 @@
+import { Switch as KitSwitch } from "@/phone/ui"
 import { CircleAlert, Laptop, Monitor, RefreshCw, Send, TriangleAlert, X, type LucideIcon } from "lucide-react"
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { motion } from "motion/react"
+import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 import type { ApiError } from "@/api/client"
 import type { Interface } from "@/api/types"
 import type { Resource } from "@/api/useResource"
@@ -7,6 +9,7 @@ import { phaseKeys } from "@/lib/phases"
 import { unreachableKey, useAwayFrom } from "@/lib/reach"
 import { useI18n } from "@/i18n"
 import { formatTime } from "@/lib/format"
+import { useLayout } from "@/lib/layout"
 import { useCountdown } from "@/lib/useNow"
 
 /** A panel's heading: an optional mark, the words and the count. The count is part of the heading's
@@ -20,11 +23,6 @@ export function SectionTitle(props: { id: string; icon?: LucideIcon; count?: num
       {props.count === undefined ? null : <span className="john-count">{props.count}</span>}
     </h2>
   )
-}
-
-/** A key cap: shortcuts and commands, in Geist Mono. */
-export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="hy-kbd">{children}</kbd>
 }
 
 /**
@@ -47,7 +45,11 @@ export function Tip(props: {
       data-side={props.side === "top" || props.side === "right" ? props.side : undefined}
       data-hidden={hidden ? "" : undefined}
       onKeyDown={(event) => {
-        if (event.key === "Escape") setHidden(true)
+        // Prevented only when it hides, so a page's own Escape (TaskDetail goes back) waits for the next press.
+        if (event.key === "Escape" && !hidden) {
+          event.preventDefault()
+          setHidden(true)
+        }
       }}
       onPointerLeave={() => setHidden(false)}
       onBlur={() => setHidden(false)}
@@ -102,6 +104,7 @@ export function SegmentedControl<V extends string>(props: {
   onChange: (value: V) => void
   className?: string
 }) {
+  const pill = useId()
   return (
     <div
       className={`jc-seg ${props.className ?? ""}`}
@@ -111,10 +114,13 @@ export function SegmentedControl<V extends string>(props: {
     >
       {props.options.map((option) => {
         const Icon = option.icon
+        const on = props.value === option.value
         return (
-          <button key={option.value} type="button" aria-pressed={props.value === option.value} onClick={() => props.onChange(option.value)}>
+          <button key={option.value} type="button" aria-pressed={on} onClick={() => props.onChange(option.value)}>
+            {/* KokonutUI Smooth Tab: one pill that slides to the picked option, so the eye follows the change. */}
+            {on ? <motion.span layoutId={pill} className="jc-seg__pill" aria-hidden="true" transition={{ type: "spring", stiffness: 420, damping: 38 }} /> : null}
             {Icon ? <Icon aria-hidden="true" /> : null}
-            {option.label}
+            <span className="relative">{option.label}</span>
           </button>
         )
       })}
@@ -124,6 +130,7 @@ export function SegmentedControl<V extends string>(props: {
 
 /** Hyaline's switch with a 44px hit area. Read-only switches say why under their label. */
 export function Switch(props: { id?: string; checked: boolean; labelledBy: string; describedBy?: string; disabled?: boolean; onChange?: (next: boolean) => void }) {
+  if (useLayout() === "phone") return <KitSwitch {...props} onChange={(next) => props.onChange?.(next)} />
   return (
     <button
       id={props.id}
@@ -193,13 +200,31 @@ export function InterfaceBadge({ iface, label }: { iface: Interface; label?: str
 /** A budget meter: used of the cap, as a bar and as numbers (the numbers carry it, not the colour). */
 export function Meter(props: { name: string; used: number; cap: number; unit?: string }) {
   const { t } = useI18n()
+  const phone = useLayout() === "phone"
   const cap = Math.max(props.cap, 0)
   const fraction = cap === 0 ? 0 : Math.min(1, Math.max(0, props.used / cap))
   const level = fraction >= 1 ? "full" : fraction >= 0.75 ? "high" : "ok"
   const used = `${props.used}${props.unit ?? ""}`
   const capText = `${props.cap}${props.unit ?? ""}`
+  const label = t("meterLabel", { name: props.name, used, cap: capText })
+  if (phone)
+    // The kit's meter: the name and the numbers on one line over a hairline track; a full budget
+    // turns the fill to the warning colour, the numbers still say it.
+    return (
+      <div className="flex flex-col gap-1.5" role="meter" aria-valuemin={0} aria-valuemax={cap} aria-valuenow={Math.min(props.used, cap)} aria-label={label}>
+        <span className="flex justify-between text-[14px] text-kit-muted-fg" aria-hidden="true">
+          <span>{props.name}</span>
+          <span className="tabular-nums">
+            {used}/{capText}
+          </span>
+        </span>
+        <span className="h-1 overflow-hidden rounded-full bg-kit-muted" aria-hidden="true">
+          <span className={`block h-full rounded-full ${level === "full" ? "bg-kit-warning" : "bg-kit-fg"}`} style={{ width: `${Math.round(fraction * 100)}%` }} />
+        </span>
+      </div>
+    )
   return (
-    <div className="jc-meter" data-level={level} role="meter" aria-valuemin={0} aria-valuemax={cap} aria-valuenow={Math.min(props.used, cap)} aria-label={t("meterLabel", { name: props.name, used, cap: capText })}>
+    <div className="jc-meter" data-level={level} role="meter" aria-valuemin={0} aria-valuemax={cap} aria-valuenow={Math.min(props.used, cap)} aria-label={label}>
       <span>{props.name}</span>
       <span className="jc-meter__track" aria-hidden="true">
         <span className="jc-meter__fill block" style={{ width: `${Math.round(fraction * 100)}%` }} />
@@ -267,7 +292,7 @@ export function Sheet(props: { label: string; onClose: () => void; children: Rea
       >
         <div className="jc-sheet__head">
           <p className="hy-label">{props.label}</p>
-          <IconButton label={t("closeSheet")} icon={X} onClick={onClose} shortcut="Esc" align="end" size="size-11 md:size-9" />
+          <IconButton label={t("closeSheet")} icon={X} onClick={onClose} shortcut="Esc" align="end" size="size-11 lg:size-9" />
         </div>
         <div className="jc-sheet__body">{props.children}</div>
       </aside>
@@ -338,7 +363,7 @@ export function ErrorState({ error, retry }: { error: ApiError | null; retry: ()
       </div>
       {missing ? null : (
         <div className="hy-row">
-          <button type="button" className="hy-btn min-h-12 md:min-h-9" onClick={retry}>
+          <button type="button" className="hy-btn min-h-12 lg:min-h-9" onClick={retry}>
             <RefreshCw aria-hidden="true" />
             {t("retry")}
           </button>
@@ -396,6 +421,8 @@ export function Badge(props: {
 }
 
 export function PageTitle({ children }: { children: ReactNode }) {
+  // A phone's pushed page takes the kit's large title (src/phone/ui Page), not the console's.
+  if (useLayout() === "phone") return <h1 className="pt-1 text-[26px] leading-tight font-semibold tracking-tight text-balance text-kit-fg">{children}</h1>
   return <h1 className="hy-display-sm px-0.5">{children}</h1>
 }
 
@@ -403,12 +430,12 @@ export function PageTitle({ children }: { children: ReactNode }) {
  * five minutes, "Expired" after. shortcut: the time has no date, since a decision window is hours
  * long; add the day if windows ever cross midnight. */
 export function AnswerBy({ at }: { at: string }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const left = useCountdown(at)
   const late = !left.expired && left.remainingMs < 5 * 60_000
   return (
     <span className={`hy-secondary hy-num shrink-0${late ? " text-danger" : ""}`} data-testid="answer-by">
-      {left.expired ? t("expired") : t("answerBy", { time: formatTime(at, zone, language) })}
+      {left.expired ? t("expired") : t("answerBy", { time: formatTime(at, zone) })}
     </span>
   )
 }

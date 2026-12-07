@@ -10,7 +10,7 @@
 @import "../../design/hyaline/project/tokens.css" layer(hyaline);
 @import "../../design/hyaline/project/components/bundle.css" layer(hyaline);
 
-/* Latin covers English and Portuguese (U+0000-00FF and common punctuation); other subsets are
+/* Latin covers English and Dutch (U+0000-00FF and common punctuation); other subsets are
    left out to keep the committed build small. */
 @import "@fontsource/geist-sans/latin-400.css";
 @import "@fontsource/geist-sans/latin-500.css";
@@ -41,6 +41,100 @@
   --font-mono: "Geist Mono", var(--font-mono);
   --ease-out: var(--ease-out);
   --ease-in: var(--ease-in);
+}
+
+/*
+ * BigBrainUI Mobile's ExpoKit kit theme (registry/lib/kit/src/lib/kit.tsx), the phone's only
+ * palette: dark is designed, not inverted, so each token carries its own value per theme and the
+ * phone kit needs no `dark:` variants. Dark is the app's default theme, `day` is light.
+ */
+@theme inline {
+  --color-kit-bg: var(--kit-bg);
+  --color-kit-fg: var(--kit-fg);
+  --color-kit-card: var(--kit-card);
+  --color-kit-popover: var(--kit-popover);
+  --color-kit-muted: var(--kit-muted);
+  --color-kit-muted-fg: var(--kit-muted-fg);
+  --color-kit-border: var(--kit-border);
+  --color-kit-input: var(--kit-input);
+  --color-kit-primary: var(--kit-primary);
+  --color-kit-primary-fg: var(--kit-primary-fg);
+  --color-kit-secondary: var(--kit-secondary);
+  --color-kit-success: var(--kit-success);
+  --color-kit-warning: var(--kit-warning);
+  --color-kit-danger: var(--kit-danger);
+  --color-kit-ring: var(--kit-ring);
+  --color-kit-overlay: var(--kit-overlay);
+}
+
+/* The kit's radii (ExpoKit radius.sm, md, lg, xl), static on purpose: console.css sets --radius-lg and
+   --radius-xl to 0 on :root for the desktop's square cells, so a phone control that used rounded-lg
+   or rounded-xl would come out square. Phone code uses rounded-kit-* only. */
+@theme {
+  --radius-kit-sm: 6px;
+  --radius-kit-md: 12px;
+  --radius-kit-lg: 16px;
+  --radius-kit-xl: 22px;
+}
+
+:root {
+  --kit-bg: #09090b;
+  --kit-fg: #fafafa;
+  --kit-card: #111113;
+  --kit-popover: #18181b;
+  --kit-muted: #1c1c20;
+  --kit-muted-fg: #a1a1aa;
+  --kit-border: #27272a;
+  --kit-input: #34343a;
+  --kit-primary: #fafafa;
+  --kit-primary-fg: #18181b;
+  --kit-secondary: #1f1f23;
+  --kit-success: #3dd68c;
+  --kit-warning: #ffb224;
+  --kit-danger: #ff6369;
+  --kit-ring: #d4d4d8;
+  --kit-overlay: rgb(0 0 0 / 60%);
+}
+
+[data-theme="day"] {
+  --kit-bg: #ffffff;
+  --kit-fg: #09090b;
+  --kit-card: #ffffff;
+  --kit-popover: #ffffff;
+  --kit-muted: #f4f4f5;
+  --kit-muted-fg: #67676f;
+  --kit-border: #e4e4e7;
+  --kit-input: #d4d4d8;
+  --kit-primary: #18181b;
+  --kit-primary-fg: #fafafa;
+  --kit-secondary: #f4f4f5;
+  /* The kit's light success, warning and danger are tuned for fills; as text on white they need a
+     shade deeper to reach 4.5:1 (green-700, amber-700, a red between 600 and 700). */
+  --kit-success: #15803d;
+  --kit-warning: #b45309;
+  --kit-danger: #c81e1e;
+  --kit-ring: #18181b;
+  --kit-overlay: rgb(0 0 0 / 40%);
+}
+
+/* The same breakpoints as useLayout's "phone": the screen colour and the app face follow the kit
+   (system-ui is Roboto on Android, San Francisco on iOS). */
+@media (max-width: 719.98px), (max-height: 500px) and (hover: none) {
+  :root,
+  [data-theme="day"] {
+    --canvas: var(--kit-bg);
+    --field-base: var(--kit-bg);
+    --field-deep: var(--kit-bg);
+  }
+  body {
+    font-family: system-ui, Roboto, -apple-system, "Segoe UI", sans-serif;
+  }
+}
+
+/* Simpler look promises no animation: the vendored typing wave only knows the OS setting, so the app's
+   own switch stops it here (the file stays as upstream ships it). */
+[data-glass-tier="solid"] .kokonut-ai-wave {
+  animation: none;
 }
 
 /* KokonutUI components use Tailwind's `dark` variant; bind it to Hyaline's theme attribute. */

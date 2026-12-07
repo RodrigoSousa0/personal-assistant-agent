@@ -39,7 +39,7 @@ function Quoted({ part }: { part: PreviewPart }) {
       {long ? (
         <button
           type="button"
-          className="hy-meta mt-1 block min-h-11 underline underline-offset-4 md:min-h-0"
+          className="hy-meta mt-1 block min-h-11 underline underline-offset-4 lg:min-h-0"
           aria-expanded={full}
           onClick={() => setFull(!full)}
         >

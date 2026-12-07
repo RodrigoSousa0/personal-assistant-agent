@@ -7,11 +7,13 @@ import { Badge, DataView, EmptyState, FollowThrough, SegmentedControl, Text } fr
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDue } from "@/lib/format"
+import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
 import { hrefFor, navigate } from "@/lib/route"
 import { groupTasks, type GroupName } from "@/lib/today"
 import { useChat } from "@/state/chat"
 import { useFeatures } from "@/state/features"
+import { PhoneTasks } from "@/phone/Tasks"
 import { kindLabel, stateLabel, TaskDetail } from "./TaskDetail"
 
 const headings: Record<GroupName, Key> = {
@@ -35,21 +37,32 @@ const badged = new Set(["waiting_user", "waiting_external", "blocked"])
 /** The line under a title: due, kind, a state badge for the three tasks-v2 states, and "Prepared".
  * The hash handle is shown only where a command needs it (the commands line). */
 function Facts({ task }: { task: Task }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   return (
     <span className="jc-facts">
       <FollowThrough on={rowPhases(task)} />
-      <span className="hy-num">{formatDue(task, zone, language, t)}</span>
+      <span className="hy-num">{formatDue(task, zone, t)}</span>
       <span>{kindLabel(t, task.kind)}</span>
-      {badged.has(task.state) ? <Badge tone={task.state === "blocked" ? "danger" : "warning"}>{stateLabel(t, task.state)}</Badge> : null}
-      {task.prepared ? <Badge tone="info">{t("prepared")}</Badge> : null}
+      <StateBadges task={task} />
     </span>
+  )
+}
+
+function StateBadges({ task }: { task: Task }) {
+  const { t } = useI18n()
+  const state = badged.has(task.state) ? <Badge tone={task.state === "blocked" ? "danger" : "warning"}>{stateLabel(t, task.state)}</Badge> : null
+  const prepared = task.prepared ? <Badge tone="info">{t("prepared")}</Badge> : null
+  return (
+    <>
+      {state}
+      {prepared}
+    </>
   )
 }
 
 const stripes: Partial<Record<GroupName, string>> = { proposed: "suggestion", overdue: "overdue", due_today: "due" }
 
-function TaskRow({ task, hintId, group }: { task: Task; hintId: string; group: GroupName }) {
+function TaskRow({ task, group }: { task: Task; group: GroupName }) {
   const { t } = useI18n()
   return (
     <li
@@ -63,26 +76,31 @@ function TaskRow({ task, hintId, group }: { task: Task; hintId: string; group: G
         </a>
         <Facts task={task} />
         {task.same_source_as?.[0] ? (
-          <a href={hrefFor("tasks", task.same_source_as[0])} className="hy-meta relative z-[1] flex min-h-11 w-fit items-center underline md:min-h-0" data-testid="same-source">
+          <a href={hrefFor("tasks", task.same_source_as[0])} className="hy-meta relative z-[1] flex min-h-11 w-fit items-center underline lg:min-h-0" data-testid="same-source">
             {t("sameSource")}
           </a>
         ) : null}
       </div>
       <div className="john-row__actions">
-        <TaskActions task={task} describedBy={hintId} />
+        <TaskActions task={task} />
       </div>
     </li>
   )
 }
 
-function Body() {
+interface Search {
+  query: string
+  setQuery: (query: string) => void
+  filter: Filter
+  setFilter: (filter: Filter) => void
+}
+
+function Body({ query, setQuery, filter, setFilter }: Search) {
   const { t } = useI18n()
   const { tasks, today, lan } = useApp()
   const { features } = useFeatures()
   const chat = useChat()
-  const [query, setQuery] = useState("")
-  const [filter, setFilter] = useState<Filter>("all")
-  const hintId = "tasks-commands-line"
+  const phone = useLayout() === "phone"
 
   return (
     <DataView
@@ -92,7 +110,7 @@ function Body() {
         <EmptyState icon={ListChecks} title={t("tasksEmptyTitle")} body={t("tasksEmptyBody")}>
           <button
             type="button"
-            className="hy-btn min-h-12 md:min-h-10"
+            className="hy-btn min-h-12 lg:min-h-10"
             onClick={() => {
               chat.requestFocus()
               navigate(hrefFor("chat"))
@@ -110,6 +128,24 @@ function Body() {
         const allowed = filters.find((f) => f.id === filter)?.groups ?? null
         const groups = groupTasks(data.tasks.filter((task) => match(task.title)), today.data).filter((g) => allowed === null || allowed.includes(g.name))
         const actionable = data.tasks.find((task) => task.state !== "proposed") ?? data.tasks[0]
+        const waiting = lan ? <Waiting feature="lan" /> : actionable && features.commands !== "on" ? <Waiting feature="commands" handle={actionable.handle} /> : null
+        if (phone)
+          return (
+            <PhoneTasks
+              total={data.tasks.length}
+              groups={groups}
+              query={query}
+              onQuery={setQuery}
+              filter={filter}
+              filters={filters.map((f) => ({ value: f.id, label: t(f.label) }))}
+              onFilter={setFilter}
+              onClear={() => {
+                setQuery("")
+                setFilter("all")
+              }}
+              waiting={waiting}
+            />
+          )
         return (
           <>
             <div className="hy-stack gap-2.5">
@@ -122,7 +158,7 @@ function Body() {
                     <Search aria-hidden="true" />
                     <input
                       id="tasks-search"
-                      className="hy-input h-12 w-full md:h-9"
+                      className="hy-input h-11 w-full md:h-9"
                       type="search"
                       placeholder={t("tasksSearchHint")}
                       autoComplete="off"
@@ -133,11 +169,11 @@ function Body() {
                 </div>
                 <SegmentedControl label={t("tasksFilter")} value={filter} onChange={setFilter} options={filters.map((f) => ({ value: f.id, label: t(f.label) }))} />
               </div>
-              {lan ? <Waiting feature="lan" /> : actionable && features.commands !== "on" ? <Waiting feature="commands" handle={actionable.handle} id={hintId} /> : null}
+              {waiting}
             </div>
             {groups.length === 0 ? (
               <EmptyState icon={Search} title={t("noResultsTitle", { q: query.trim() })} body={t("noResultsBody")}>
-                <button type="button" className="hy-btn min-h-12 md:min-h-10" onClick={() => { setQuery(""); setFilter("all") }}>
+                <button type="button" className="hy-btn min-h-12 lg:min-h-10" onClick={() => { setQuery(""); setFilter("all") }}>
                   {t("clearSearch")}
                 </button>
               </EmptyState>
@@ -152,7 +188,7 @@ function Body() {
                 </div>
                 <ul className="hy-list">
                   {group.tasks.map((task) => (
-                    <TaskRow key={task.id} task={task} hintId={hintId} group={group.name} />
+                    <TaskRow key={task.id} task={task} group={group.name} />
                   ))}
                 </ul>
               </section>
@@ -170,10 +206,13 @@ function Body() {
  * so the detail never squeezes into a side rail; the route stays `#/tasks/<id>`.
  */
 export function TasksScreen({ selected }: { selected: string | null }) {
+  // Held here, not in Body, so the search and filter survive opening a task and coming back.
+  const [query, setQuery] = useState("")
+  const [filter, setFilter] = useState<Filter>("all")
   if (selected) return <TaskDetail id={selected} />
   return (
     <div className="hy-stack min-w-0 gap-3">
-      <Body />
+      <Body query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} />
     </div>
   )
 }

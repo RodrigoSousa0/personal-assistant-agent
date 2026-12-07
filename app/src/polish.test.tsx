@@ -99,7 +99,7 @@ describe("plain words and the phone", () => {
   test("the memory timeline fits a phone and fades notes by their last use", () => {
     const now = new Date("2026-11-24T08:00:00Z").getTime()
     const { container } = render(
-      <I18nProvider language="en" zone="Europe/Brussels">
+      <I18nProvider zone="Europe/Brussels">
         <MemoryTimeline data={memory} now={now} needle="" narrow />
       </I18nProvider>,
     )
@@ -145,7 +145,7 @@ describe("the visible proof", () => {
   })
 
   test("the budget line says the steps, the seconds and where the reply ran", () => {
-    const t = makeT("en")
+    const t = makeT()
     const activity = { stage: "writing" as const, tool: null, calls_used: 3, calls_cap: 8, seconds: 13.6, since: null }
     expect(budgetLine(t, activity, "local")).toBe("3 of 8 steps · 14 s · on this computer")
     expect(budgetLine(t, activity, "anthropic")).toBe("3 of 8 steps · 14 s · on Claude")

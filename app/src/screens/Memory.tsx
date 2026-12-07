@@ -1,5 +1,6 @@
 import { Brain, ChevronRight, Ellipsis, GanttChart, List, MessageCircle, Network, Search } from "lucide-react"
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react"
+import { AnimatePresence, motion } from "motion/react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react"
 import type { Memory, MemoryDigest, MemoryFact, MemoryNote, MemorySource } from "@/api/types"
 import { command } from "@/api/harness"
 import { useResource } from "@/api/useResource"
@@ -7,8 +8,8 @@ import { layoutMemory, MemoryMap, newestNotes, type MapNode } from "@/components
 import { MemoryTimeline } from "@/components/MemoryTimeline"
 import { HeldCard } from "@/components/tools/parts"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, EmptyState, SectionTitle, SegmentedControl, Text } from "@/components/ui"
-import { useI18n, type Language, type T } from "@/i18n"
+import { Badge as Pill, DataView, EmptyState, SectionTitle, SegmentedControl, Text } from "@/components/ui"
+import { useI18n, type T } from "@/i18n"
 import { formatInstant, valueText } from "@/lib/format"
 import { digestKindLabel, factTitle, predicateLabel, relationLabel, skillName, sourceLabel } from "@/lib/labels"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
@@ -17,12 +18,14 @@ import { hrefFor, navigate } from "@/lib/route"
 import { useNow } from "@/lib/useNow"
 import { useActions } from "@/state/actions"
 import { useChat } from "@/state/chat"
+import { btn, card, Empty, List as KitList, muted, Page, Row, SearchField, Section, Segmented, strong, toneText } from "@/phone/ui"
 
 // The mail providers a digest line can come from (`fake_mail` and `mail_fixture` in demo mode).
 const MAIL_PROVIDERS: ReadonlySet<string> = new Set(["gmail", "fake_mail", "mail_fixture"])
 
-const small = "hy-btn hy-btn--sm min-h-12 min-w-12 md:min-h-8 md:min-w-0"
-const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 md:size-8"
+const small = "hy-btn hy-btn--sm min-h-12 min-w-12 lg:min-h-8 md:min-w-0"
+const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 lg:size-8"
+const menuItem = `flex min-h-11 w-full items-center rounded-kit-md px-3 text-left text-[14px] ${strong} hover:bg-kit-muted focus-visible:bg-kit-muted outline-none`
 
 /** A note cut to `max` characters, by code point so an emoji is never cut in half. */
 function shortNote(text: string, max: number): string {
@@ -35,8 +38,9 @@ function shortNote(text: string, max: number): string {
  * destructive button says what it forgets, Cancel has the focus (the safe default) and Escape is
  * Cancel. The note itself is the row's title right above, so the question never loses its subject.
  */
-function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel: () => void; disabled: boolean }) {
+function ForgetAsk(props: { note: string | null; onForget: (event: MouseEvent<HTMLButtonElement>) => void; onCancel: () => void; disabled: boolean }) {
   const { t } = useI18n()
+  const phone = useLayout() === "phone"
   const cancel = useRef<HTMLButtonElement>(null)
   useEffect(() => cancel.current?.focus(), [])
   // The question names the note, cut short so a long one does not bury the buttons.
@@ -48,9 +52,24 @@ function ForgetAsk(props: { note: string | null; onForget: () => void; onCancel:
       props.onCancel()
     }
   }
+  if (phone)
+    return (
+      <div className={`${card} flex w-full flex-col gap-3 p-4`} role="group" aria-label={ask} onKeyDown={onKey}>
+        <p className={`text-[16px] font-semibold ${strong}`}>{ask}</p>
+        <p className={`text-[14px] ${muted}`}>{t("forgetBody")}</p>
+        <div className="flex gap-2">
+          <button type="button" className={`${btn.danger} flex-1`} disabled={props.disabled} onClick={props.onForget}>
+            {t("forgetNote")}
+          </button>
+          <button ref={cancel} type="button" className={`${btn.secondary} flex-1`} onClick={props.onCancel}>
+            {t("cancel")}
+          </button>
+        </div>
+      </div>
+    )
   return (
     <div
-      className="hy-stack w-full gap-2 rounded-lg border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--danger)_6%,var(--surface))] p-3"
+      className="hy-stack w-full gap-2 border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--danger)_6%,var(--surface))] p-3"
       role="group"
       aria-label={ask}
       onKeyDown={onKey}
@@ -90,6 +109,18 @@ function NoteButtons({ note, labelled = false, onHeld }: { note: MemoryNote; lab
   const actions = useActions()
   const [asking, setAsking] = useState(false)
   const forgetRef = useRef<HTMLButtonElement>(null)
+  // A forgotten note's row leaves with the re-read, and the focus would fall to the page body: it
+  // lands on the row's list if that stays, else on the search field, which every view has.
+  const forgotten = useRef<{ list: HTMLElement | null } | null>(null)
+  useEffect(
+    () => () => {
+      if (forgotten.current === null || (document.activeElement !== null && document.activeElement !== document.body)) return
+      const list = forgotten.current.list
+      const target = list?.isConnected ? list : document.getElementById("memory-search")
+      target?.focus()
+    },
+    [],
+  )
   const disabled = !actions.enabled || actions.busy
   // A dead control is not drawn: while the route waits, the screen says so once.
   if (actions.lan || actions.waiting) return null
@@ -104,10 +135,12 @@ function NoteButtons({ note, labelled = false, onHeld }: { note: MemoryNote; lab
         note={note.text}
         disabled={disabled}
         onCancel={cancel}
-        onForget={() => {
-          setAsking(false)
+        onForget={(event) => {
+          const list = event.currentTarget.closest<HTMLElement>("[data-forget-focus]")
+          cancel()
           void actions.run(command.memoryForget(note.id)).then((a) => {
             if (a?.kind === "held") onHeld(a.confirmation_id)
+            else if (a?.kind === "command" && a.executed) forgotten.current = { list }
           })
         }}
       />
@@ -147,6 +180,7 @@ function NoteMenu(props: {
   onForget: () => void
 }) {
   const { t } = useI18n()
+  const phone = useLayout() === "phone"
   const [open, setOpen] = useState(false)
   const menu = useRef<HTMLDivElement>(null)
   const menuId = useId()
@@ -192,7 +226,7 @@ function NoteMenu(props: {
       <button
         ref={props.buttonRef}
         type="button"
-        className={square}
+        className={phone ? `grid size-11 place-items-center rounded-full ${muted} hover:bg-kit-muted disabled:opacity-40` : square}
         disabled={props.disabled}
         aria-label={t("noteMenu", { note: shortNote(props.note.text ?? t("hidden"), 40) })}
         aria-haspopup="menu"
@@ -214,17 +248,17 @@ function NoteMenu(props: {
           id={menuId}
           role="menu"
           aria-label={t("noteMenu", { note: shortNote(props.note.text ?? t("hidden"), 40) })}
-          className="hy-glass hy-menu absolute right-0 top-full z-20 mt-1 rounded-[10px]"
+          className={phone ? `${card} absolute right-0 top-full z-20 mt-1 flex min-w-48 flex-col p-1 shadow-[0_8px_24px_rgb(0_0_0/0.12)]` : "hy-glass hy-menu absolute right-0 top-full z-20 mt-1 rounded-[10px]"}
           onKeyDown={onMenuKey}
         >
-          <button type="button" role="menuitem" tabIndex={-1} className="hy-menu__item min-h-12 rounded-[6px] md:min-h-9" onClick={() => choose(props.onPin)}>
+          <button type="button" role="menuitem" tabIndex={-1} className={phone ? menuItem : "hy-menu__item min-h-12 rounded-[6px] lg:min-h-9"} onClick={() => choose(props.onPin)}>
             {props.pinLabel}
           </button>
           <button
             type="button"
             role="menuitem"
             tabIndex={-1}
-            className="hy-menu__item hy-menu__item--danger min-h-12 rounded-[6px] md:min-h-9"
+            className={phone ? `${menuItem} ${toneText.danger}` : "hy-menu__item hy-menu__item--danger min-h-12 rounded-[6px] lg:min-h-9"}
             onClick={() => choose(props.onForget)}
           >
             {t("forgetMenu")}
@@ -237,13 +271,15 @@ function NoteMenu(props: {
 
 function Provenance({ note }: { note: MemoryNote }) {
   const { t } = useI18n()
-  return <Badge tone={note.source === "owner" ? "accent" : "info"}>{note.source === "owner" ? t("kept") : t("johnNoted")}</Badge>
+  const phone = useLayout() === "phone"
+  if (phone) return <span className={`font-medium ${note.source === "owner" ? strong : toneText.info}`}>{note.source === "owner" ? t("kept") : t("johnNoted")}</span>
+  return <Pill tone={note.source === "owner" ? "accent" : "info"}>{note.source === "owner" ? t("kept") : t("johnNoted")}</Pill>
 }
 
 /** Each source as its label and date, or the plain sentence for an item with none: "you told John
  * directly" only for a note the owner keeps, since only that is known to come from the owner. */
 function Origins({ sources, owner }: { sources: MemorySource[]; owner: boolean }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   if (sources.length === 0) return <p className="hy-meta">{owner ? t("noSource") : t("noSourceKept")}</p>
   return (
     <ul className="hy-stack gap-1" data-testid="origins">
@@ -251,7 +287,7 @@ function Origins({ sources, owner }: { sources: MemorySource[]; owner: boolean }
         const label = s.label === null ? t("hidden") : sourceLabel(t, s.label)
         return (
           <li key={i} className="text-sm text-ink">
-            {s.at ? t("sourceDate", { label, when: formatInstant(s.at, zone, language) }) : label}
+            {s.at ? t("sourceDate", { label, when: formatInstant(s.at, zone) }) : label}
           </li>
         )
       })}
@@ -260,9 +296,9 @@ function Origins({ sources, owner }: { sources: MemorySource[]; owner: boolean }
 }
 
 /** A fact's valid window in words: "from X to Y", "from X", "until Y", its label, or not known. */
-function validText(fact: MemoryFact, t: T, zone: string, language: Language): string {
-  const from = fact.valid_from ? formatInstant(fact.valid_from, zone, language) : null
-  const to = fact.valid_to ? formatInstant(fact.valid_to, zone, language) : null
+function validText(fact: MemoryFact, t: T, zone: string): string {
+  const from = fact.valid_from ? formatInstant(fact.valid_from, zone) : null
+  const to = fact.valid_to ? formatInstant(fact.valid_to, zone) : null
   if (from && to) return t("factValidRange", { from, to })
   if (from) return t("factValidFrom", { from })
   if (to) return t("factValidUntil", { to })
@@ -271,8 +307,8 @@ function validText(fact: MemoryFact, t: T, zone: string, language: Language): st
 
 /** What is stored about one item, beside its sources: dates, window, earlier values. */
 function ItemFacts({ item }: { item: Item }) {
-  const { t, language, zone } = useI18n()
-  const when = (value: string) => formatInstant(value, zone, language)
+  const { t, zone } = useI18n()
+  const when = (value: string) => formatInstant(value, zone)
   if (item.kind === "note") {
     const note = item.note
     return (
@@ -306,7 +342,7 @@ function ItemFacts({ item }: { item: Item }) {
     <>
       <dl className="hy-kv">
         <dt>{t("factValid")}</dt>
-        <dd className="hy-num">{validText(fact, t, zone, language)}</dd>
+        <dd className="hy-num">{validText(fact, t, zone)}</dd>
         <dt>{t("factSeen")}</dt>
         <dd className="hy-num">{when(fact.observed_at)}</dd>
       </dl>
@@ -329,21 +365,24 @@ function itemTitle(item: Item, t: T, day: (value: string) => string): string | n
   return factTitle(t, item.fact, day)
 }
 
-/** The day formatter for date-only values, stable per zone and language (the map memoises on it). */
+/** The day formatter for date-only values, stable per zone (the map memoises on it). */
 function useDay(): (value: string) => string {
-  const { language, zone } = useI18n()
-  return useCallback((value: string) => valueText(value, zone, language), [zone, language])
+  const { zone } = useI18n()
+  return useCallback((value: string) => valueText(value, zone), [zone])
 }
 
 /** The meta line; `children` ends it (the list puts "Where this came from" there). */
 function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
+  const phone = useLayout() === "phone"
+  const facts = phone ? `flex flex-wrap gap-x-2 gap-y-0.5 text-[14px] ${muted}` : "jc-facts"
+  const Badge = phone ? Word : Pill
   if (item.kind === "note") {
     const note = item.note
     return (
-      <p className="jc-facts">
+      <p className={facts}>
         <Provenance note={note} />
-        <span className="hy-num">{note.last_used_at ? t("lastUsed", { when: formatInstant(note.last_used_at, zone, language) }) : t("neverUsed")}</span>
+        <span className="hy-num">{note.last_used_at ? t("lastUsed", { when: formatInstant(note.last_used_at, zone) }) : t("neverUsed")}</span>
         {children}
       </p>
     )
@@ -351,7 +390,7 @@ function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
   if (item.kind === "digest") {
     const line = item.line
     return (
-      <p className="jc-facts">
+      <p className={facts}>
         <Badge tone="info">{digestKindLabel(t, line.kind)}</Badge>
         {line.relation ? <Badge>{relationLabel(t, line.relation)}</Badge> : null}
         {line.when ? (
@@ -370,7 +409,7 @@ function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
   }
   const fact = item.fact
   return (
-    <p className="jc-facts">
+    <p className={facts}>
       <span>
         <Text value={fact.subject} />
       </span>
@@ -381,12 +420,66 @@ function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
   )
 }
 
+/** A badge's words on a phone: its colour on the text, no pill. */
+function Word({ tone, children }: { tone?: "info" | "warning" | "danger"; children: ReactNode }) {
+  return <span className={`font-medium ${toneText[tone ?? "neutral"]}`}>{children}</span>
+}
+
 /** One item of the list: its title and meta, the note menu, and "Where this came from" to open. */
 function ItemRow({ item }: { item: Item }) {
   const { t } = useI18n()
   const day = useDay()
   const [open, setOpen] = useState(false)
   const panel = useId()
+  const phone = useLayout() === "phone"
+  const origin = (
+    <div id={panel} className={phone ? "flex flex-col gap-2 border-l-2 border-kit-border pl-3" : "hy-stack gap-2 border-l-2 border-line pl-3"} data-testid="item-origin">
+      <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
+      <ItemFacts item={item} />
+    </div>
+  )
+  if (phone)
+    // KokonutUI AI memory: a dense row, title and one meta line; where it came from opens in place
+    // from the row's own button instead of taking a third line on every row.
+    return (
+      <li className="flex items-start gap-1 py-2.5 pr-1.5 pl-4" data-testid={item.kind}>
+        <div className="min-w-0 flex-1 py-0.5">
+          {/* The title and meta are the expander: one tap target instead of a chevron beside the ⋯
+              menu. The button lies over them only, so the opened sources stay selectable below. */}
+          <div className="relative">
+            <p className={`text-[16px] font-medium leading-snug ${strong}`}>
+              <Text value={itemTitle(item, t, day)} />
+            </p>
+            <div className="mt-0.5">
+              <ItemMeta item={item} />
+            </div>
+            <button
+              type="button"
+              className="absolute -inset-x-2 -inset-y-1.5 rounded-kit-sm outline-none transition-colors active:bg-kit-fg/5 focus-visible:ring-2 focus-visible:ring-kit-ring"
+              aria-expanded={open}
+              aria-controls={open ? panel : undefined}
+              aria-label={`${t("whereFrom")}: ${shortNote(itemTitle(item, t, day) ?? t("hidden"), 40)}`}
+              onClick={() => setOpen(!open)}
+            />
+          </div>
+          <AnimatePresence initial={false}>
+            {open ? (
+              <motion.div
+                key="origin"
+                className="overflow-hidden"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+              >
+                <div className="pt-2">{origin}</div>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
+        </div>
+        {item.kind === "note" ? <NoteActions note={item.note} /> : null}
+      </li>
+    )
   return (
     <li className="hy-list__row flex-wrap items-start gap-x-3 gap-y-2" data-testid={item.kind}>
       <div className="hy-stack min-w-[11rem] flex-1 basis-0 gap-1.5">
@@ -396,21 +489,16 @@ function ItemRow({ item }: { item: Item }) {
         <ItemMeta item={item}>
           <button
             type="button"
-            className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 px-1 text-xs font-normal text-ink-muted md:min-h-6"
+            className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 px-1 text-xs font-normal text-ink-muted lg:min-h-6"
             aria-expanded={open}
-            aria-controls={panel}
+            aria-controls={open ? panel : undefined}
             onClick={() => setOpen(!open)}
           >
             <ChevronRight aria-hidden="true" className={`size-4 ${open ? "rotate-90" : ""}`} />
             {t("whereFrom")}
           </button>
         </ItemMeta>
-        {open ? (
-          <div id={panel} className="hy-stack gap-2 border-l-2 border-line pl-3" data-testid="item-origin">
-            <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
-            <ItemFacts item={item} />
-          </div>
-        ) : null}
+        {open ? origin : null}
       </div>
       {item.kind === "note" ? <NoteActions note={item.note} /> : null}
     </li>
@@ -418,8 +506,17 @@ function ItemRow({ item }: { item: Item }) {
 }
 
 function Panel(props: { id: string; title: string; count?: number; hint?: string; children: ReactNode }) {
+  if (useLayout() === "phone")
+    return (
+      <Section title={props.title} count={props.count}>
+        {props.hint ? <p className={`-mt-1 px-1 text-[14px] ${muted}`}>{props.hint}</p> : null}
+        <div className={`${card} [&>ul>li+li]:border-t [&>ul>li+li]:border-kit-border`} tabIndex={-1} data-forget-focus="">
+          {props.children}
+        </div>
+      </Section>
+    )
   return (
-    <section className="hy-glass hy-glass--card john-panel" aria-labelledby={props.id}>
+    <section className="hy-glass hy-glass--card john-panel" aria-labelledby={props.id} tabIndex={-1} data-forget-focus="">
       <div className="jc-panel-head flex-wrap">
         <SectionTitle id={props.id} count={props.count}>
           {props.title}
@@ -444,7 +541,7 @@ function sections(data: Memory, match: (text: string | null) => boolean, t: T) {
 
 /** The List view: the text equivalent of the map, and where every note can be kept or forgotten. */
 function ListView(props: { data: Memory; match: (text: string | null) => boolean }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { data } = props
   const { about, remember, digest, facts, skills } = sections(data, props.match, t)
   const capped = data.digest_total > data.digest.length
@@ -500,7 +597,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
                     {skillName(s.name)}
                   </p>
                   <p className="hy-meta hy-num">
-                    {s.learned_at ? t("learned", { when: formatInstant(s.learned_at, zone, language) }) : null}
+                    {s.learned_at ? t("learned", { when: formatInstant(s.learned_at, zone) }) : null}
                   </p>
                 </div>
                 <span className="hy-meta min-w-8 whitespace-nowrap text-right">{s.state === "on" ? t("skillOn") : s.state === "off" ? t("skillOff") : s.state}</span>
@@ -518,10 +615,22 @@ const itemOf = (node: MapNode): Item | null =>
 
 /** What the map's selected point is: its sources, its dates and, for a note, Keep and Forget. */
 function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data: Memory; linked: MapNode[]; onPick: (id: string) => void }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const day = useDay()
+  // A pick from this rail replaces the button that was pressed: the focus moves to what it opened,
+  // not to the page body.
+  const pane = useRef<HTMLElement>(null)
+  const moveFocus = useRef(false)
+  const pick = (id: string) => {
+    moveFocus.current = true
+    onPick(id)
+  }
+  useEffect(() => {
+    if (moveFocus.current && pane.current) pane.current.focus()
+    moveFocus.current = false
+  }, [node?.id])
   // Nothing picked yet: the panel is never empty, it shows the counts and the newest notes.
-  if (node === null) return <MemorySummary data={data} onPick={onPick} />
+  if (node === null) return <MemorySummary data={data} onPick={pick} />
   const found = itemOf(node)
   // A note acted on since the map was drawn: show its current state.
   const item: Item | null = found?.kind === "note" ? { kind: "note", note: data.notes.find((n) => n.id === found.note.id) ?? found.note } : found
@@ -538,7 +647,7 @@ function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data
             ? t("sumSkills")
             : null
   return (
-    <section className="jc-pane hy-stack gap-4 john-sheet-in" aria-label={node.label} data-testid="memory-node">
+    <section ref={pane} tabIndex={-1} className="jc-pane hy-stack gap-4 john-sheet-in" aria-label={node.label} data-testid="memory-node">
       <div className="hy-stack gap-2">
         {group ? <p className="john-subhead">{group}</p> : null}
         <p className="john-detail-title">
@@ -560,7 +669,7 @@ function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data
           <dt>{t("status")}</dt>
           <dd>{node.on ? t("skillOn") : t("skillOff")}</dd>
           <dt>{t("tlLearned")}</dt>
-          <dd className="hy-num">{node.learnedAt ? formatInstant(node.learnedAt, zone, language) : "—"}</dd>
+          <dd className="hy-num">{node.learnedAt ? formatInstant(node.learnedAt, zone) : "—"}</dd>
         </dl>
       ) : (
         <div className="hy-stack gap-2">
@@ -568,7 +677,7 @@ function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data
           <ul className="hy-stack gap-1" data-testid="node-links">
             {linked.map((n) => (
               <li key={n.id}>
-                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal md:min-h-9" onClick={() => onPick(n.id)}>
+                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal lg:min-h-9" onClick={() => pick(n.id)}>
                   <span className="truncate">
                     <Text value={n.label} />
                   </span>
@@ -614,7 +723,7 @@ function MemorySummary({ data, onPick }: { data: Memory; onPick?: (id: string) =
           <ul className="hy-stack gap-1" aria-labelledby="memory-newest">
             {newestNotes(data.notes).map((n) => (
               <li key={n.id}>
-                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal md:min-h-9" onClick={() => onPick(`note-${n.id}`)}>
+                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal lg:min-h-9" onClick={() => onPick(`note-${n.id}`)}>
                   <span className="truncate">
                     <Text value={n.text} />
                   </span>
@@ -657,7 +766,52 @@ function MemoryBody({ data: all }: { data: Memory }) {
   // shows the list once the window narrows.
   const mapFits = layout !== "phone"
   const shown: View = view === "map" && !mapFits ? "list" : view
+  const phone = layout === "phone"
+  const tell = () => {
+    chat.requestFocus()
+    navigate(hrefFor("chat"))
+  }
+  const waiting = actions.lan ? (
+    <Waiting feature="lan" />
+  ) : actions.waiting && data.notes[0] ? (
+    <Waiting feature="memory" command={command.memoryForget(data.notes[0].id)} id={note} />
+  ) : null
 
+  if (phone)
+    return (
+      <Page title={t("memoryTitle")} subtitle={t("subMemory")}>
+        <div className="flex flex-col gap-3">
+          <SearchField id="memory-search" label={t("memorySearch")} placeholder={t("memorySearchHint")} value={query} onChange={setQuery} />
+          <Segmented
+            label={t("memView")}
+            value={shown}
+            onChange={setView}
+            options={[
+              { value: "list" as const, label: t("memViewList"), icon: List },
+              { value: "timeline" as const, label: t("memViewTimeline"), icon: GanttChart },
+            ]}
+          />
+        </div>
+        <KitList>
+          <Row icon={MessageCircle} title={t("tellJohn")} onClick={tell} />
+        </KitList>
+        {nothing && needle !== "" ? (
+          <Empty icon={Search} title={t("noResultsTitle", { q: query.trim() })} body={t("noResultsBody")}>
+            <button type="button" className={btn.secondary} onClick={() => setQuery("")}>
+              {t("clearSearch")}
+            </button>
+          </Empty>
+        ) : null}
+        {shown === "timeline" ? (
+          <div className={`${card} overflow-hidden p-2`}>
+            <MemoryTimeline data={data} now={now} needle={needle} narrow />
+          </div>
+        ) : (
+          <ListView data={data} match={match} />
+        )}
+        {waiting}
+      </Page>
+    )
   return (
     <>
       <div className="hy-stack gap-2.5">
@@ -670,7 +824,7 @@ function MemoryBody({ data: all }: { data: Memory }) {
               <Search aria-hidden="true" />
               <input
                 id="memory-search"
-                className="hy-input h-12 w-full md:h-9"
+                className="hy-input h-11 w-full md:h-9"
                 type="search"
                 placeholder={t("memorySearchHint")}
                 autoComplete="off"
@@ -691,28 +845,17 @@ function MemoryBody({ data: all }: { data: Memory }) {
           />
         </div>
         <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
-          <button
-            type="button"
-            className="hy-btn hy-btn--sm min-h-12 md:min-h-8"
-            onClick={() => {
-              chat.requestFocus()
-              navigate(hrefFor("chat"))
-            }}
-          >
+          <button type="button" className="hy-btn hy-btn--sm min-h-12 lg:min-h-8" onClick={tell}>
             <MessageCircle aria-hidden="true" />
             {t("tellJohn")}
           </button>
         </div>
-        {actions.lan ? (
-          <Waiting feature="lan" />
-        ) : actions.waiting && data.notes[0] ? (
-          <Waiting feature="memory" command={command.memoryForget(data.notes[0].id)} id={note} />
-        ) : null}
+        {waiting}
       </div>
 
       {nothing && needle !== "" ? (
         <EmptyState icon={Search} title={t("noResultsTitle", { q: query.trim() })} body={t("noResultsBody")}>
-          <button type="button" className="hy-btn min-h-12 md:min-h-9" onClick={() => setQuery("")}>
+          <button type="button" className="hy-btn min-h-12 lg:min-h-9" onClick={() => setQuery("")}>
             {t("clearSearch")}
           </button>
         </EmptyState>
@@ -743,7 +886,7 @@ function MemoryBody({ data: all }: { data: Memory }) {
           {inspector ? <InspectorSlot>{detail}</InspectorSlot> : <div className="hy-glass hy-glass--card">{detail}</div>}
         </div>
       ) : null}
-      {shown === "timeline" ? <MemoryTimeline data={data} now={now} needle={needle} narrow={layout === "phone"} /> : null}
+      {shown === "timeline" ? <MemoryTimeline data={data} now={now} needle={needle} /> : null}
       {shown !== "map" && inspector ? (
         <InspectorSlot>
           <MemorySummary data={data} />
@@ -765,7 +908,7 @@ export function MemoryScreen() {
         <EmptyState icon={Brain} title={t("memoryEmptyTitle")} body={t("memoryEmptyBody")}>
           <button
             type="button"
-            className="hy-btn min-h-12 md:min-h-9"
+            className="hy-btn min-h-12 lg:min-h-9"
             onClick={() => {
               chat.requestFocus()
               navigate(hrefFor("chat"))

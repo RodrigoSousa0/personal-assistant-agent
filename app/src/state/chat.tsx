@@ -52,7 +52,8 @@ interface ChatValue {
   sending: boolean
   /** Sends one line from the owner. Resolves true when the server took it. */
   send: (text: string, source: Source) => Promise<boolean>
-  retry: () => Promise<boolean>
+  /** Sends the failed line again; resolves to the line when the server took it, else null. */
+  retry: () => Promise<string | null>
   clearNotice: () => void
   /** "Tell John something" opens Chat and asks for the composer to take focus. */
   focusRequested: boolean
@@ -86,7 +87,7 @@ export function refusedLine(t: T, category: string | null): string {
  * following the one that is running. Nothing here is kept in the browser.
  */
 export function ChatProvider({ children }: { children: ReactNode }) {
-  const { t, language } = useI18n()
+  const { t } = useI18n()
   const { features } = useFeatures()
   const { lan } = useApp()
   const toasts = useToasts()
@@ -169,7 +170,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setSending(true)
       setNotice(null)
       try {
-        const answer = await sendLine(text, language, id)
+        const answer = await sendLine(text, id)
         failed.current = null
         handle(answer, text, source, id)
         return true
@@ -186,7 +187,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setSending(false)
       }
     },
-    [handle, language, toasts],
+    [handle, toasts],
   )
 
   const send = useCallback(
@@ -219,9 +220,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [attempt, features.chat, features.commands, lan, toasts],
   )
 
-  const retry = useCallback(async (): Promise<boolean> => {
+  const retry = useCallback(async (): Promise<string | null> => {
     const last = failed.current
-    return last === null ? false : attempt(last.text, last.source, last.id)
+    return last !== null && (await attempt(last.text, last.source, last.id)) ? last.text : null
   }, [attempt])
 
   // Follow the oldest turn still queued.

@@ -6,6 +6,8 @@ import { Waiting } from "@/components/Waiting"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { useActions } from "@/state/actions"
+import { useLayout } from "@/lib/layout"
+import * as kit from "@/phone/ui"
 
 /**
  * One command line at a time, through the chat route like every other control (AD-40 rule 1). The
@@ -29,11 +31,12 @@ export function useToolLine() {
 /** The router's answer to a list or detail command: its own words, kept as written. */
 export function ReplyText({ text }: { text: string | null }) {
   const { t } = useI18n()
+  const phone = useLayout() === "phone"
   if (text === null || text === "") return null
   return (
     <figure className="hy-stack gap-1">
-      <figcaption className="hy-meta">{t("tcReply")}</figcaption>
-      <pre className="hy-secondary whitespace-pre-wrap break-words rounded-lg border border-line p-3 text-ink" role="status">
+      <figcaption className={phone ? kit.label : "hy-meta"}>{t("tcReply")}</figcaption>
+      <pre className={phone ? "whitespace-pre-wrap break-words rounded-kit-md bg-kit-muted p-3 text-[14px] text-kit-fg" : "hy-secondary whitespace-pre-wrap break-words border border-line p-3 text-ink"} role="status">
         {text}
       </pre>
     </figure>
@@ -53,7 +56,12 @@ export function Unavailable({ lan, waiting }: { lan: boolean; waiting: boolean }
   return waiting ? <Waiting feature="commands" command="/tools" /> : null
 }
 
-export const btn = "hy-btn hy-btn--sm min-h-12 min-w-12 md:min-h-8 md:min-w-0"
+export const btn = "hy-btn hy-btn--sm min-h-12 min-w-12 lg:min-h-8 md:min-w-0"
+
+/** The tool buttons' class: the console's small button, or the kit's pill on a phone. */
+export function useToolBtn(): string {
+  return useLayout() === "phone" ? kit.btn.secondary : btn
+}
 
 export interface ToolField {
   label: string
@@ -77,6 +85,7 @@ export interface ToolButton {
 export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: ToolButton[]; send: (line: string) => void; disabled: boolean }) {
   const { t } = useI18n()
   const base = useId()
+  const phone = useLayout() === "phone"
   const [values, setValues] = useState<string[]>(() => props.fields.map(() => ""))
   const [armed, setArmed] = useState<number | null>(null)
   const lineOf = (button: ToolButton) => tryLine(() => button.build(values))
@@ -98,13 +107,13 @@ export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: 
       <div className="hy-row gap-2">
         {props.fields.map((field, i) => (
           <span key={field.label} className="hy-stack min-w-0 flex-1 gap-1 basis-40">
-            <label className="hy-meta" htmlFor={`${base}-${i}`}>
+            <label className={phone ? kit.label : "hy-meta"} htmlFor={`${base}-${i}`}>
               {field.label}
               {field.optional ? ` (${t("tcOptional")})` : ""}
             </label>
             <input
               id={`${base}-${i}`}
-              className="hy-input h-12 min-w-0 md:h-10"
+              className={phone ? kit.input : "hy-input h-12 min-w-0 md:h-10"}
               autoComplete="off"
               spellCheck={false}
               maxLength={2048}
@@ -116,7 +125,7 @@ export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: 
               }}
             />
             {field.hint ? (
-              <span id={`${base}-${i}-hint`} className="hy-meta">
+              <span id={`${base}-${i}-hint`} className={phone ? `text-[14px] ${kit.muted}` : "hy-meta"}>
                 {field.hint}
               </span>
             ) : null}
@@ -128,7 +137,7 @@ export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: 
           <button
             key={button.label}
             type={i === 0 ? "submit" : "button"}
-            className={btn}
+            className={phone ? kit.btn.secondary : btn}
             disabled={props.disabled || lineOf(button) === null}
             onClick={i === 0 ? undefined : () => press(i)}
           >
@@ -137,12 +146,12 @@ export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: 
         ))}
       </div>
       {armedButton ? (
-        <p className="hy-banner hy-banner--warning w-auto" role="alert">
-          <span className="hy-banner__body">{armedButton.confirm}</span>
-          <button type="button" className={`${btn} hy-btn--danger`} disabled={props.disabled} onClick={() => press(armed ?? 0)}>
+        <p className={phone ? `${kit.card} flex flex-wrap items-center gap-2 p-4 [&>button]:flex-1` : "hy-banner hy-banner--warning w-auto"} role="alert">
+          <span className={phone ? `w-full text-[16px] leading-[22px] ${kit.strong}` : "hy-banner__body"}>{armedButton.confirm}</span>
+          <button type="button" className={phone ? kit.btn.danger : `${btn} hy-btn--danger`} disabled={props.disabled} onClick={() => press(armed ?? 0)}>
             {armedButton.confirmLabel ?? armedButton.label}
           </button>
-          <button type="button" className={btn} onClick={() => setArmed(null)}>
+          <button type="button" className={phone ? kit.btn.secondary : btn} onClick={() => setArmed(null)}>
             {t("cancel")}
           </button>
         </p>
@@ -153,13 +162,14 @@ export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: 
 
 /** A titled card; the id ties the heading to the region for screen readers. */
 export function ToolSection(props: { id: string; title: string; hint?: string; children: ReactNode }) {
+  const phone = useLayout() === "phone"
   return (
-    <section className="hy-glass hy-glass--card hy-stack max-w-3xl gap-3 p-4 md:p-5" aria-labelledby={props.id}>
+    <section className={phone ? `${kit.card} flex flex-col gap-3 p-4` : "hy-glass hy-glass--card hy-stack max-w-3xl gap-3 p-4 md:p-5"} aria-labelledby={props.id}>
       <div className="hy-stack gap-1">
-        <h2 className="hy-title" id={props.id}>
+        <h2 className={phone ? `text-[16px] font-semibold ${kit.strong}` : "hy-title"} id={props.id}>
           {props.title}
         </h2>
-        {props.hint ? <p className="hy-meta">{props.hint}</p> : null}
+        {props.hint ? <p className={phone ? `text-[14px] ${kit.muted}` : "hy-meta"}>{props.hint}</p> : null}
       </div>
       {props.children}
     </section>

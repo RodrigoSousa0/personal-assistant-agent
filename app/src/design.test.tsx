@@ -70,7 +70,7 @@ describe("your phone, your network", () => {
 
 describe("on a paired phone", () => {
   test("where John runs is 'your computer', not 'this computer'", async () => {
-    const t = makeT("en")
+    const t = makeT()
     expect(whereRan(t, "local")).toBe("on this computer")
     expect(whereRan(t, "local", true)).toBe("on your computer")
     expect(whereRan(t, "anthropic", true)).toBe("on Claude")
@@ -86,14 +86,13 @@ describe("the rich sample data (?fixtures=all)", () => {
     return fixtureRoute("GET", path).body as T
   }
 
-  test("tasks in every open state and every kind, three languages, long and short titles", () => {
+  test("tasks in every open state and every kind, two languages, long and short titles", () => {
     const tasks = get<Tasks>("/tasks").tasks
     expect(tasks.length).toBeGreaterThanOrEqual(25)
     expect(tasks.length).toBeLessThanOrEqual(40)
     expect(new Set(tasks.map((t) => t.state))).toEqual(new Set(["proposed", "active", "waiting_user", "waiting_external", "blocked"]))
     expect(new Set(tasks.map((t) => t.kind))).toEqual(new Set(["travel", "bill", "deadline", "meeting", "other"]))
     expect(tasks.some((t) => (t.title ?? "").length > 80)).toBe(true)
-    expect(tasks.some((t) => /Pagar|Entregar|Confirmar/.test(t.title ?? ""))).toBe(true)
     expect(tasks.some((t) => /Antwoord|herstelling|promotor/.test(t.title ?? ""))).toBe(true)
     // Every listed task opens.
     for (const t of tasks) expect(get<TaskDetail>(`/tasks/${t.id}`).why.id).toBe(t.id)

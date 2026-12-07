@@ -1,6 +1,6 @@
 import { Brain, Ellipsis, House, ListChecks, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, type LucideIcon } from "lucide-react"
 import { motion, MotionConfigContext, useReducedMotionConfig } from "motion/react"
-import { useContext, useState, type ReactNode } from "react"
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { InspectorContext } from "@/lib/inspector"
@@ -116,6 +116,10 @@ function Sidebar({ rail }: { rail: boolean }) {
   )
 }
 
+// On a phone the chat is the centre action, between two places on each side.
+const phoneOrder: Place[] = ["today", "tasks", "chat", "memory", "more"]
+const phonePlaces = [...places].sort((a, b) => phoneOrder.indexOf(a.place) - phoneOrder.indexOf(b.place))
+
 // The places with a selection to show beside the list. The agents' activity lives under Advanced.
 const detailed = new Set<Place>(["today", "memory"])
 
@@ -143,6 +147,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const { reducedMotion } = useContext(MotionConfigContext)
   const { t } = useI18n()
   const { rail, needs } = useApp()
+  const chatState = useChat()
   const attention = needs ?? 0
   const [target, setTarget] = useState<HTMLElement | null>(null)
   // A pushed screen (a More page, a task) has its own heading and a way back.
@@ -150,6 +155,17 @@ export function Shell({ children }: { children: ReactNode }) {
   const chat = route.place === "chat"
   const desktop = layout === "desktop"
   const inspector = desktop && wide && detailed.has(route.place)
+
+  // The desktop centre column is its own scroll box, so it would keep one place's offset on the
+  // next. A new place starts at the top; a list comes back where the owner left it.
+  const center = useRef<HTMLDivElement>(null)
+  const offsets = useRef(new Map<string, number>())
+  const where = `${route.place}/${route.sub ?? ""}`
+  const shown = useRef(where)
+  useLayoutEffect(() => {
+    shown.current = where
+    if (center.current) center.current.scrollTop = route.sub === null ? (offsets.current.get(where) ?? 0) : 0
+  }, [where, route.sub, desktop])
 
   const content = (
     <motion.main
@@ -176,14 +192,24 @@ export function Shell({ children }: { children: ReactNode }) {
       data-reduced-motion={String(Boolean(reduced))}
       className="jc-shell min-h-dvh w-full max-w-full overflow-x-clip text-ink"
     >
-      <a href="#main" className="hy-btn sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50">
+      <a
+        href="#main"
+        className="hy-btn sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50"
+        onClick={(event) => {
+          // The app routes on the hash: following "#main" would leave the place for Today.
+          event.preventDefault()
+          document.getElementById("main")?.focus()
+        }}
+      >
         {t("skipToContent")}
       </a>
       <InspectorContext.Provider value={{ enabled: inspector, target: inspector ? target : null }}>
         {desktop ? (
           <div className="jc-desk" data-wide={inspector ? "true" : undefined} data-rail={rail ? "true" : undefined}>
             <Sidebar rail={rail} />
-            <div className="jc-center">{content}</div>
+            <div className="jc-center" ref={center} onScroll={(event) => offsets.current.set(shown.current, event.currentTarget.scrollTop)}>
+              {content}
+            </div>
             {inspector ? <Inspector onTarget={setTarget} /> : null}
           </div>
         ) : (
@@ -204,17 +230,31 @@ export function Shell({ children }: { children: ReactNode }) {
         )}
       </InspectorContext.Provider>
       {layout === "phone" ? (
-        <nav className="hy-tabbar jc-tabbar fixed inset-x-0 bottom-0 z-30" aria-label={t("main")}>
-          {places.map(({ place, label, icon: Icon }) => (
-            <a key={place} href={hrefFor(place)} className="hy-tabbar__item min-h-12" aria-current={route.place === place ? "page" : undefined}>
-              <span className="jc-tab-icon">
-                {route.place === place ? <Pill id="jc-pill-tab" className="jc-tab-pill" /> : null}
-                <Icon aria-hidden="true" />
-              </span>
-              {t(label)}
-              {place === "today" && attention > 0 ? <span className="jc-tab-count" data-testid="tab-count"><span className="sr-only">, </span>{attention}</span> : null}
-            </a>
-          ))}
+        // Hyaline MobileShell: four places and the app's one verb, telling John something, as the
+        // centre action, so the chat is never more than one tap away.
+        <nav className="hy-tabbar jc-tabbar fixed right-[max(12px,env(safe-area-inset-right))] bottom-[max(12px,env(safe-area-inset-bottom))] left-[max(12px,env(safe-area-inset-left))] z-30" aria-label={t("main")}>
+          {phonePlaces.map(({ place, label, icon: Icon }) => {
+            const current = route.place === place ? "page" : undefined
+            if (place === "chat") {
+              return (
+                // Like the old Ask John button: the chat opens with its box focused, ready to type.
+                <a key={place} href={hrefFor(place)} className="jc-tab-action min-h-12" aria-current={current} onClick={() => chatState.requestFocus()}>
+                  <Icon aria-hidden="true" />
+                  <span className="sr-only">{t(label)}</span>
+                </a>
+              )
+            }
+            return (
+              <a key={place} href={hrefFor(place)} className="hy-tabbar__item min-h-12" aria-current={current}>
+                <span className="jc-tab-icon">
+                  {current ? <Pill id="jc-pill-tab" className="jc-tab-pill" /> : null}
+                  <Icon aria-hidden="true" />
+                </span>
+                {t(label)}
+                {place === "today" && attention > 0 ? <span className="jc-tab-count" data-testid="tab-count"><span className="sr-only">, </span>{attention}</span> : null}
+              </a>
+            )
+          })}
         </nav>
       ) : null}
     </div>

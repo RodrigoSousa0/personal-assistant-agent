@@ -48,7 +48,7 @@ export function FocusCard(props: {
   /** On a phone: open this approval in its sheet. */
   onAnswer?: (actionId: string) => void
 }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const { lan } = useApp()
   const { features } = useFeatures()
   const phone = useLayout() === "phone"
@@ -102,7 +102,7 @@ export function FocusCard(props: {
   const task = focus.kind === "approval" ? null : focus.task
   const title = focus.kind === "approval" ? focus.approval.preview : focus.kind === "proposal" ? focus.task.title : (task?.title ?? focus.item.text)
   const Icon = focus.kind === "approval" ? ShieldCheck : focus.kind === "proposal" ? Lightbulb : focus.kind === "overdue" ? TriangleAlert : CalendarClock
-  const due = task ? formatDue(task, zone, language, t) : null
+  const due = task ? formatDue(task, zone, t) : null
 
   return frame(
     { by: "focus-title" },
@@ -138,7 +138,7 @@ export function FocusCard(props: {
             // A phone: the code step and Yes/No get the whole screen, in a sheet.
             <button
               type="button"
-              className={`hy-btn min-h-12 w-full${open ? " hy-btn--primary" : ""}`}
+              className={`hy-btn min-h-11 w-full${open ? " hy-btn--primary" : ""}`}
               aria-label={t("answerFor", { what: focus.approval.preview ?? t("hidden") })}
               onClick={() => props.onAnswer?.(focus.approval.id)}
             >
@@ -150,7 +150,7 @@ export function FocusCard(props: {
         ) : task ? (
           <div className="hy-row items-start gap-2">
             <TaskActions task={task} hint variant="focus" />
-            <a href={hrefFor("tasks", task.id)} className="hy-btn hy-btn--ghost min-h-12 md:min-h-9">
+            <a href={hrefFor("tasks", task.id)} className="hy-btn min-h-11 lg:min-h-9">
               {t("openTask")}
             </a>
           </div>

@@ -93,7 +93,7 @@ export function HoldButton(props: {
     <>
       <button
         type="button"
-        className="hy-btn hy-btn--primary jc-hold min-h-12 md:min-h-9"
+        className="hy-btn hy-btn--primary jc-hold min-h-12 lg:min-h-9"
         style={style}
         data-holding={holding}
         disabled={props.disabled}

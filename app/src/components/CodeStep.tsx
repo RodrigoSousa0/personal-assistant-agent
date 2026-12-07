@@ -4,6 +4,8 @@ import { displayCode } from "@/api/harness"
 import type { CodeAnswer } from "@/api/types"
 import { useI18n } from "@/i18n"
 import { useCountdown } from "@/lib/useNow"
+import { useLayout } from "@/lib/layout"
+import * as kit from "@/phone/ui"
 
 const LENGTH = 6
 
@@ -49,6 +51,7 @@ export function CodeInput(props: {
 }
 
 function Issued({ issued, onGet, disabled }: { issued: CodeAnswer; onGet: () => void; disabled: boolean }) {
+  const phone = useLayout() === "phone"
   const { t } = useI18n()
   const left = useCountdown(issued.expires_at)
   return (
@@ -58,15 +61,16 @@ function Issued({ issued, onGet, disabled }: { issued: CodeAnswer; onGet: () => 
         className="jc-code text-[32px] leading-tight font-semibold tracking-[0.18em] text-ink select-all md:text-[40px]"
         data-testid="app-code"
         translate="no"
-        aria-label={t("codeIs", { code: displayCode(issued.code).split("").join(" ") })}
       >
-        {displayCode(issued.code)}
+        {/* aria-label on a <p> is not read out; screen readers get the code letter by letter instead. */}
+        <span aria-hidden="true">{displayCode(issued.code)}</span>
+        <span className="sr-only">{t("codeIs", { code: displayCode(issued.code).split("").join(" ") })}</span>
       </p>
       <div className="flex flex-wrap items-center gap-x-2">
         <p className={`hy-meta ${left.expired ? "text-warning" : ""}`} role="status">
           {left.expired ? t("codeExpired") : t("codeTwoMinutes")}
         </p>
-        <button type="button" className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 md:min-h-8" disabled={disabled} onClick={onGet}>
+        <button type="button" className={phone ? kit.btn.secondary : "hy-btn hy-btn--ghost hy-btn--sm min-h-12 lg:min-h-8"} disabled={disabled} onClick={onGet}>
           <RefreshCw aria-hidden="true" />
           {t("getNewCode")}
         </button>
@@ -89,11 +93,12 @@ export function CodeStep(props: {
   describedBy?: string
   invalid?: boolean
 }) {
+  const phone = useLayout() === "phone"
   const { t } = useI18n()
   return (
     <div className="hy-stack gap-3">
       {props.issued === null ? (
-        <button type="button" className="hy-btn min-h-12 w-fit md:min-h-10" disabled={props.disabled || props.busy} onClick={props.onGet}>
+        <button type="button" className={phone ? kit.btn.secondary : "hy-btn min-h-12 w-fit lg:min-h-10"} disabled={props.disabled || props.busy} onClick={props.onGet}>
           <KeyRound aria-hidden="true" />
           {t("getCode")}
         </button>

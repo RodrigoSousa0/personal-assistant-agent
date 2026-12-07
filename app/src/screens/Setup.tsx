@@ -30,7 +30,9 @@ import { useResource } from "@/api/useResource"
 import { Badge, DataView, PageTitle, Text } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
+import { useLayout } from "@/lib/layout"
 import { hrefFor, useRoute } from "@/lib/route"
+import { card, Fold, List as KitList, muted, Note, Row as KitRow, Section, strong, Tile, toneText } from "@/phone/ui"
 import { BrowserSetup } from "./setup/Browser"
 import { GoogleSetup, TelegramSetup, WhatsAppChats, WhatsAppPair } from "./setup/Connect"
 import { KeysSetup, McpSetup } from "./setup/Keys"
@@ -198,7 +200,7 @@ function AllSteps({ data }: { data: Onboarding }) {
                 </div>
                 <Badge tone={stateTone[section.state]}>{t(stateKey[section.state])}</Badge>
                 {part && section.state !== "done" ? (
-                  <a href={setupHref(part)} className="hy-btn hy-btn--sm min-h-12 md:min-h-8" aria-label={t("setupOpenSection", { title: section.title })}>
+                  <a href={setupHref(part)} className="hy-btn hy-btn--sm min-h-12 lg:min-h-8" aria-label={t("setupOpenSection", { title: section.title })}>
                     {t("setupOpen")}
                   </a>
                 ) : null}
@@ -218,9 +220,9 @@ function Advanced({ data }: { data: Onboarding | null }) {
     <section className="hy-stack max-w-3xl gap-3" aria-label={t("setupGroupAdvanced")}>
       <button
         type="button"
-        className="hy-btn hy-btn--ghost -ml-2 min-h-12 w-fit flex-wrap px-2 text-left md:min-h-10"
+        className="hy-btn hy-btn--ghost -ml-2 min-h-12 w-fit flex-wrap px-2 text-left lg:min-h-10"
         aria-expanded={open}
-        aria-controls={id}
+        aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
       >
         {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
@@ -270,12 +272,81 @@ function SitesRow() {
   )
 }
 
+/** The Setup hub on a phone, on the kit: the four essentials, then the sites row and Advanced. */
+function PhoneHub({ resource }: { resource: ReturnType<typeof useResource<Onboarding>> }) {
+  const { t } = useI18n()
+  const mode = useApp().me.data?.mode
+  const back = (
+    <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2">
+      <ArrowLeft aria-hidden="true" />
+      {t("more")}
+    </a>
+  )
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-1">
+        {back}
+        <PageTitle>{t("setupTitle")}</PageTitle>
+        <p className={`text-[14px] ${muted}`}>{t("setupHubHint")}</p>
+      </div>
+      <DataView resource={resource} skeletonRows={4}>
+        {(data) => {
+          const rows = shownEssentials(mode)
+          const states = essentialStates(data, mode)
+          const left = essentialsLeft(data, mode)
+          return (
+            <div data-testid="setup-essentials">
+              <Section title={left === 0 ? t("setupAllDone") : t(left === 1 ? "setupStepsLeftOne" : "setupStepsLeft", { n: left })}>
+                <KitList>
+                  {rows.map(({ part, title, hint, icon }, index) => {
+                    const state = states[index] ?? null
+                    return (
+                      <KitRow
+                        key={part}
+                        href={setupHref(part)}
+                        icon={state === "done" ? CircleCheck : icon}
+                        tone={state === "done" ? "positive" : state === "todo" ? "warning" : "neutral"}
+                        title={t(title)}
+                        subtitle={t(hint)}
+                        trailing={state ? <span className={`shrink-0 text-[14px] font-medium ${toneText[stateTone[state] ?? "neutral"]}`}>{t(stateKey[state])}</span> : null}
+                      />
+                    )
+                  })}
+                </KitList>
+                {mode === "fixture" ? <p className={`px-1 text-[14px] ${muted}`}>{t("setupFixtureGoogle")}</p> : null}
+              </Section>
+            </div>
+          )
+        }}
+      </DataView>
+      <KitList label={t("setupBrowser")}>
+        <KitRow href={setupHref("browser")} icon={Globe} title={t("setupBrowser")} subtitle={t("setupBrowserShort")} />
+      </KitList>
+      <Section title={t("setupGroupAdvanced")}>
+        <p className={`-mt-1 px-1 text-[14px] ${muted}`}>{t("setupAdvancedHint")}</p>
+        <KitList label={t("setupAdvancedList")}>
+          {advanced.map(({ part, title, hint, icon }) => (
+            <KitRow key={part} href={setupHref(part)} icon={icon} title={t(title)} subtitle={t(hint)} />
+          ))}
+        </KitList>
+      </Section>
+      <RemoteCard />
+      {resource.data ? (
+        <Fold label={t("setupAllSteps")}>
+          <AllSteps data={resource.data} />
+        </Fold>
+      ) : null}
+    </div>
+  )
+}
+
 function Hub() {
   const { t } = useI18n()
   const resource = useResource<Onboarding>("/setup/onboarding")
+  if (useLayout() === "phone") return <PhoneHub resource={resource} />
   return (
     <>
-      <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">
+      <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 lg:min-h-10">
         <ArrowLeft aria-hidden="true" />
         {t("more")}
       </a>
@@ -294,9 +365,24 @@ function Hub() {
  * do it. */
 export function ComputerOnly({ title }: { title: string }) {
   const { t } = useI18n()
+  if (useLayout() === "phone")
+    return (
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-1">
+          <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2">
+            <ArrowLeft aria-hidden="true" />
+            {t("more")}
+          </a>
+          <PageTitle>{title}</PageTitle>
+        </div>
+        <Note icon={Wrench} role="status">
+          {t("setupDesktopOnly")}
+        </Note>
+      </div>
+    )
   return (
     <>
-      <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">
+      <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 lg:min-h-10">
         <ArrowLeft aria-hidden="true" />
         {t("more")}
       </a>
@@ -330,7 +416,26 @@ export function SetupBanner() {
   const [dismissed, setDismissed] = useState(bannerHidden)
   const resource = useResource<Onboarding>(loopback && !dismissed ? "/setup/onboarding" : null)
   const left = essentialsLeft(resource.data, useApp().me.data?.mode)
+  const phone = useLayout() === "phone"
   if (!loopback || dismissed || left === 0) return null
+  const hide = () => {
+    bannerHidden = true
+    setDismissed(true)
+  }
+  // A phone: KokonutUI's inline alert, a quiet card row rather than a tinted band.
+  if (phone)
+    return (
+      <aside className={`${card} flex items-center gap-3 py-2.5 pr-1.5 pl-3`} aria-label={t("setupBannerLabel")} data-testid="setup-banner">
+        <Tile icon={Wrench} tone="warning" />
+        <a href={setupHref()} className="min-w-0 flex-1">
+          <span className={`block text-[14px] font-medium ${strong}`}>{t("setupBannerGo")}</span>
+          <span className={`block text-[14px] ${muted}`}>{t(left === 1 ? "setupBannerOne" : "setupBanner", { n: left })}</span>
+        </a>
+        <button type="button" className={`grid size-11 shrink-0 place-items-center rounded-full ${muted} hover:bg-kit-muted`} aria-label={t("setupBannerHide")} onClick={hide}>
+          <X aria-hidden="true" className="size-4" />
+        </button>
+      </aside>
+    )
   return (
     <aside className="hy-banner hy-banner--warning items-center" aria-label={t("setupBannerLabel")} data-testid="setup-banner">
       <Wrench aria-hidden="true" />
@@ -342,12 +447,9 @@ export function SetupBanner() {
       </span>
       <button
         type="button"
-        className="hy-btn hy-btn--ghost hy-btn--icon size-11 shrink-0 md:size-9"
+        className="hy-btn hy-btn--ghost hy-btn--icon size-11 shrink-0 lg:size-9"
         aria-label={t("setupBannerHide")}
-        onClick={() => {
-          bannerHidden = true
-          setDismissed(true)
-        }}
+        onClick={hide}
       >
         <X aria-hidden="true" />
       </button>

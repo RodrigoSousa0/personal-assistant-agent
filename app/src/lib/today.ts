@@ -54,12 +54,6 @@ function openApprovals(inbox: Inbox | null, now: number): InboxItem[] {
   return (Array.isArray(inbox?.items) ? inbox.items : []).filter((item) => !ended(item.expires_at, now))
 }
 
-/** The last approval expiry, in epoch ms, or null when none is waiting: a clock re-reads until then. */
-export function nextExpiry(inbox: Inbox | null): number | null {
-  const times = (Array.isArray(inbox?.items) ? inbox.items : []).map((item) => new Date(item.expires_at).getTime()).filter((ms) => !Number.isNaN(ms))
-  return times.length ? Math.max(...times) : null
-}
-
 export type Focus =
   | { kind: "approval"; approval: InboxItem }
   | { kind: "proposal"; task: Task }

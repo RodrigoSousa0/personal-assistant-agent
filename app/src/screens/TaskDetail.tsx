@@ -8,14 +8,16 @@ import { Waiting } from "@/components/Waiting"
 import { Badge, DataView, Details, FollowThrough, Text } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { formatDay, formatDuration, formatInstant, formatMoney, formatTime } from "@/lib/format"
+import { formatDay, formatDuration, formatInstant, formatMoney, formatTime, valueText } from "@/lib/format"
 import { stateLabel } from "@/lib/labels"
 import { phaseKeys, phasesOn } from "@/lib/phases"
 import { fingerprint, reminderKeys, taskStory, type StoryEntry } from "@/lib/proof"
+import { useLayout } from "@/lib/layout"
 import { hrefFor, navigate } from "@/lib/route"
 import { witnessOf } from "@/lib/witness"
+import { PhoneTaskBody } from "@/phone/TaskDetail"
 
-const reasonKeys: Record<string, Key> = {
+export const reasonKeys: Record<string, Key> = {
   created: "reasonCreated",
   linked: "reasonLinked",
   owner_done: "reasonOwnerDone",
@@ -26,7 +28,7 @@ const reasonKeys: Record<string, Key> = {
 export { kindLabel, stateLabel } from "@/lib/labels"
 export { phaseKeys, phasesOn } from "@/lib/phases"
 
-function outcomeOf(action: Pick<TaskAction, "outcome" | "state">, t: T): { text: string; tone: "positive" | "warning" | "danger" | undefined } {
+export function outcomeOf(action: Pick<TaskAction, "outcome" | "state">, t: T): { text: string; tone: "positive" | "warning" | "danger" | undefined } {
   if (action.outcome === "confirmed") return { text: t("outcomeConfirmed"), tone: "positive" }
   if (action.outcome === "known_not_sent") return { text: t("outcomeNotSent"), tone: "warning" }
   if (action.outcome === "unknown") return { text: t("outcomeUnknown"), tone: "danger" }
@@ -34,7 +36,7 @@ function outcomeOf(action: Pick<TaskAction, "outcome" | "state">, t: T): { text:
   return { text: t("outcomePending"), tone: undefined }
 }
 
-const closesKeys: Record<Closure, Key> = {
+export const closesKeys: Record<Closure, Key> = {
   booking_confirmation: "closesBooking",
   payment_match: "closesPayment",
   calendar_readback: "closesCalendar",
@@ -42,12 +44,12 @@ const closesKeys: Record<Closure, Key> = {
   owner_verified: "closesOwner",
 }
 
-type Entry = StoryEntry
+export type Entry = StoryEntry
 type Noticed = Extract<Entry, { kind: "noticed" }>
-type Action = Extract<Entry, { kind: "action" }>
+export type Action = Extract<Entry, { kind: "action" }>
 
 function Evidence({ entry }: { entry: Noticed }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   return (
     <blockquote className="hy-evidence">
       <p>
@@ -60,7 +62,7 @@ function Evidence({ entry }: { entry: Noticed }) {
         )}
       </p>
       <footer className="hy-meta">
-        <Text value={entry.source} /> · {t("readAt", { when: formatInstant(entry.at, zone, language) })}
+        <Text value={entry.source} /> · {t("readAt", { when: formatInstant(entry.at, zone) })}
       </footer>
     </blockquote>
   )
@@ -68,7 +70,7 @@ function Evidence({ entry }: { entry: Noticed }) {
 
 /** An action under Acted: what it was, when, and how it ended, in words and in one outcome colour. */
 function ActionCard({ entry }: { entry: Action }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   const outcome = outcomeOf(entry, t)
   const witness = witnessOf(entry.id, entry.hash)
   return (
@@ -76,7 +78,7 @@ function ActionCard({ entry }: { entry: Action }) {
       <div className="jc-story__act-head">
         <p className="john-row__title">{entry.label}</p>
         <time className="jc-story__when" dateTime={entry.at}>
-          {formatInstant(entry.at, zone, language)}
+          {formatInstant(entry.at, zone)}
         </time>
       </div>
       <span className="w-fit max-w-full whitespace-normal">
@@ -113,13 +115,13 @@ function ActionCard({ entry }: { entry: Action }) {
  * values are observed web data: shown as text, never as a link, and nothing here books anything.
  */
 export function FlightOptions({ options }: { options: FlightOption[] }) {
-  const { t, language, zone } = useI18n()
+  const { t, zone } = useI18n()
   if (options.length === 0) return null
   return (
     <div className="hy-stack mt-2 gap-2" data-testid="flight-options">
       <ul className="divide-y divide-line" aria-label={t("flightOptions")}>
         {options.map((o, n) => {
-          const sameDay = formatDay(o.arrival_at, zone, language) === formatDay(o.departure_at, zone, language)
+          const sameDay = formatDay(o.arrival_at, zone) === formatDay(o.departure_at, zone)
           return (
             <li key={n} className="hy-stack gap-1 py-2 first:pt-0" data-testid="flight-option">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -127,13 +129,13 @@ export function FlightOptions({ options }: { options: FlightOption[] }) {
                   {o.from} <span aria-hidden="true">→</span>
                   <span className="sr-only"> {t("flightTo")} </span> {o.to}
                 </p>
-                <p className="hy-num text-sm font-semibold text-ink">{formatMoney(o.price.minor, o.price.currency, language)}</p>
+                <p className="hy-num text-sm font-semibold text-ink">{formatMoney(o.price.minor, o.price.currency)}</p>
               </div>
               <p className="hy-meta hy-num">
-                <time dateTime={o.departure_at}>{formatInstant(o.departure_at, zone, language)}</time>
+                <time dateTime={o.departure_at}>{formatInstant(o.departure_at, zone)}</time>
                 {" – "}
                 <time dateTime={o.arrival_at}>
-                  {sameDay ? formatTime(o.arrival_at, zone, language) : formatInstant(o.arrival_at, zone, language)}
+                  {sameDay ? formatTime(o.arrival_at, zone) : formatInstant(o.arrival_at, zone)}
                 </time>
                 {" · "}
                 {formatDuration(o.duration_minutes)}
@@ -158,7 +160,7 @@ export function FlightOptions({ options }: { options: FlightOption[] }) {
 }
 
 /** What a phase's station says when nothing proves it yet: what would. */
-const hints: Key[] = ["phaseHintNoticed", "phaseHintRemembered", "phaseHintPrepared", "phaseHintActed", "phaseHintVerified"]
+export const hints: Key[] = ["phaseHintNoticed", "phaseHintRemembered", "phaseHintPrepared", "phaseHintActed", "phaseHintVerified"]
 
 /**
  * The task's story told down the follow-through thread: one station per phase, with the date the
@@ -166,8 +168,8 @@ const hints: Key[] = ["phaseHintNoticed", "phaseHintRemembered", "phaseHintPrepa
  * A phase with entries that prove nothing yet (an outcome that is unknown or not sent) shows them
  * under an open station; a phase with none says what would prove it. Reminders close the story.
  */
-function Story({ detail }: { detail: Detail }) {
-  const { t, language, zone } = useI18n()
+/** The story sorted into the five phases, with the time each phase was proven. Shared by the phone. */
+export function storyParts(detail: Detail) {
   const story = taskStory(detail)
   const lit = phasesOn(detail)
   const last = lit.lastIndexOf(true)
@@ -188,6 +190,12 @@ function Story({ detail }: { detail: Detail }) {
     return buckets[i]?.[0]?.at ?? null
   }
 
+  return { lit, last, buckets, reminders, provenAt }
+}
+
+function Story({ detail }: { detail: Detail }) {
+  const { t, zone } = useI18n()
+  const { lit, last, buckets, reminders, provenAt } = storyParts(detail)
   return (
     <div data-testid="task-story">
       <ol className="jc-story">
@@ -202,7 +210,7 @@ function Story({ detail }: { detail: Detail }) {
                 <h3 className="jc-story__name">{t(key)}</h3>
                 {at ? (
                   <time className="jc-story__when" dateTime={at}>
-                    {formatInstant(at, zone, language)}
+                    {formatInstant(at, zone)}
                   </time>
                 ) : state === "open" ? (
                   <span className="jc-story__when">{t("phaseOpen")}</span>
@@ -222,7 +230,7 @@ function Story({ detail }: { detail: Detail }) {
                             {reasonKeys[e.reason] ? t(reasonKeys[e.reason]!) : e.reason.replaceAll("_", " ")}
                             <span className="text-ink-muted"> · {stateLabel(t, e.state)}</span>
                           </span>
-                          <time dateTime={e.at}>{formatInstant(e.at, zone, language)}</time>
+                          <time dateTime={e.at}>{formatInstant(e.at, zone)}</time>
                         </li>
                       ) : null,
                     )}
@@ -270,11 +278,11 @@ function Story({ detail }: { detail: Detail }) {
               {reminders.map((r, n) => (
                 <li key={n} className="jc-story__entry">
                   {r.state === "pending" ? (
-                    <span>{t("storyReminderOn", { when: formatInstant(r.at, zone, language) })}</span>
+                    <span>{t("storyReminderOn", { when: formatInstant(r.at, zone) })}</span>
                   ) : (
                     <>
                       <span>{t("storyReminder", { state: t(reminderKeys[r.state]) })}</span>
-                      <time dateTime={r.at}>{formatInstant(r.at, zone, language)}</time>
+                      <time dateTime={r.at}>{formatInstant(r.at, zone)}</time>
                     </>
                   )}
                 </li>
@@ -288,7 +296,7 @@ function Story({ detail }: { detail: Detail }) {
 }
 
 function Body({ detail }: { detail: Detail }) {
-  const { t } = useI18n()
+  const { t, zone } = useI18n()
   const { why } = detail
   const { lan } = useApp()
   const open = why.state !== "closed" && why.state !== "cancelled"
@@ -296,6 +304,8 @@ function Body({ detail }: { detail: Detail }) {
   // just leaves the line out: it is never an error on this screen.
   const trail = useResource<TaskTrail>(`/tasks/${encodeURIComponent(why.id)}/trail`)
   const awaiting = trail.data?.awaiting
+  // A phone renders the kit's own page (src/phone); the trail read above is shared.
+  if (useLayout() === "phone") return <PhoneTaskBody detail={detail} awaiting={awaiting} />
   return (
     <div className="hy-stack gap-5">
       <header className="hy-stack gap-3">
@@ -303,7 +313,7 @@ function Body({ detail }: { detail: Detail }) {
         <h1 className="john-detail-title">
           <Text value={why.title} />
         </h1>
-        {why.due ? <p className="hy-secondary hy-num">{why.due}</p> : null}
+        {why.due ? <p className="hy-secondary hy-num">{valueText(why.due, zone)}</p> : null}
         {awaiting && closesKeys[awaiting] ? (
           <p className="hy-secondary text-ink-muted" data-testid="closes-when">
             {t(closesKeys[awaiting])}
@@ -327,13 +337,21 @@ function Body({ detail }: { detail: Detail }) {
           {detail.preparation ? (
             <div className="col-start-2 hy-stack mt-2 gap-1" data-testid="next-prepared">
               <p className="hy-meta">{t("preparedFound")}</p>
-              {/* Options alone come with no text: there is nothing hidden to mark then. */}
-              {detail.preparation.text !== null || detail.preparation.options.length === 0 ? (
+              {detail.preparation.options.length === 0 ? (
                 <p className="whitespace-pre-line text-sm text-ink">
                   <Text value={detail.preparation.text} />
                 </p>
               ) : null}
               <FlightOptions options={detail.preparation.options} />
+              {/* The typed options are the cards; the same list as John wrote it folds away under them. */}
+              {detail.preparation.text !== null && detail.preparation.options.length > 0 ? (
+                <details className="jc-details hy-meta" data-testid="prepared-note">
+                  <summary>{t("preparedNote")}</summary>
+                  <p className="whitespace-pre-line text-sm text-ink">
+                    <Text value={detail.preparation.text} />
+                  </p>
+                </details>
+              ) : null}
             </div>
           ) : null}
         </section>
@@ -379,7 +397,7 @@ export function TaskDetail({ id }: { id: string }) {
   }, [])
   return (
     <div className="hy-stack w-full max-w-[680px] gap-4" data-testid="task-detail">
-      <a href={hrefFor("tasks")} className="hy-btn hy-btn--ghost jc-back min-h-12 w-fit -ml-2 px-2 md:min-h-9">
+      <a href={hrefFor("tasks")} className="hy-btn hy-btn--ghost jc-back min-h-12 w-fit -ml-2 px-2 lg:min-h-9">
         <ArrowLeft aria-hidden="true" />
         {t("tasks")}
       </a>

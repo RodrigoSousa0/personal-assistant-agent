@@ -67,7 +67,7 @@ const kindKeys = { calendar: "markCalendar", task: "markTask", approval: "markAp
  * so the picture is a summary and never the only place a fact is shown.
  */
 export function Timeline(props: { date: string; zone: string; marks: Mark[] }) {
-  const { t, language } = useI18n()
+  const { t } = useI18n()
   const now = useNow(60_000)
   const win = dayWindow(props.date, props.zone)
   const place = (at: Date) => {
@@ -120,7 +120,7 @@ export function Timeline(props: { date: string; zone: string; marks: Mark[] }) {
         <ul className="hy-stack gap-2 border-t border-line pt-3" aria-label={t("glance")}>
           {todays.map((mark) => (
             <li key={mark.key} className="flex items-baseline gap-3 text-sm text-ink">
-              <span className="hy-num w-11 shrink-0  text-ink-muted">{formatTime(mark.at.toISOString(), props.zone, language)}</span>
+              <span className="hy-num w-11 shrink-0  text-ink-muted">{formatTime(mark.at.toISOString(), props.zone)}</span>
               <span className="min-w-0 flex-1 break-words">{mark.label ?? t("hidden")}</span>
               <span className="hy-meta shrink-0">{t(kindKeys[mark.kind])}</span>
             </li>

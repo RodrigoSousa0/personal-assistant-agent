@@ -1,5 +1,5 @@
 // The rich sample data of `?fixtures=all` (dev only) and the demo bundle: enough tasks, approvals,
-// memory and runs to look at every screen at a realistic size, in English, Portuguese and Dutch.
+// memory and runs to look at every screen at a realistic size, in English and Dutch.
 // Every name, quote and number is invented. All dates are built from the real clock, so the day's
 // timeline, the countdowns and "overdue" stay true whenever the screens are opened. The tests pin
 // the small fixtures in `index.ts`; this set only extends them (the base entries come first,
@@ -63,22 +63,22 @@ interface Spec {
 const open: Spec[] = [
   { id: "obl_s01", state: "proposed", kind: "travel", title: "Weekend in Ghent with the cousins", due: 12, quote: ["WhatsApp, Cousins", "zullen we in januari een weekend naar Gent?", 2], prep: "Two hotels near the Korenmarkt have rooms for that weekend.", next: "Accept it, and John looks at train times." },
   { id: "obl_s02", state: "proposed", kind: "other", title: "Antwoord aan de buren over de haag", due: null, quote: ["WhatsApp, Buren", "Mogen we de haag volgende week snoeien? Laat je iets weten?", 1] },
-  { id: "obl_s03", state: "proposed", kind: "bill", title: "Pagar a quota do ginásio", due: 3, quote: ["Gmail", "A sua quota de dezembro está por pagar.", 1] },
+  { id: "obl_s03", state: "proposed", kind: "bill", title: "Pay the gym fee", due: 3, quote: ["Gmail", "Your December membership fee is due.", 1] },
   { id: "obl_s04", state: "proposed", kind: "meeting", title: "Coffee with Sam about the internship", due: 2, uncertain: true, quote: ["Telegram, Sam", "coffee one of these days? want to hear about the internship", 0] },
   { id: "obl_a01", state: "active", kind: "bill", title: "Water bill, second reminder", due: -2, quote: ["Gmail", "Second reminder: your water bill is overdue.", 9], more: [["Gmail", null, 30]], reminders: [[-3, "done"], [-1, "done"]] },
   { id: "obl_a02", state: "active", kind: "deadline", title: "Submit the statistics assignment (part 2: regression, residual plots and a one-page discussion of the outliers)", due: 1, quote: ["Gmail, Course", "Part 2 is due tomorrow at noon. Include the residual plots.", 6], prep: "The data file and last week's notes are in one folder; the plots still need the outliers marked.", next: "Finish the discussion page; John reminds you at 09:00.", reminders: [[1, "pending"]] },
-  { id: "obl_a03", state: "active", kind: "deadline", title: "Entregar o relatório de estágio", due: 5, quote: ["Gmail, Escola", "O relatório de estágio deve ser entregue até sexta.", 4], acts: [["Add two work blocks to the calendar", "confirmed", "read back from Google Calendar"]] },
+  { id: "obl_a03", state: "active", kind: "deadline", title: "Hand in the internship report", due: 5, quote: ["Gmail, School", "The internship report is due by Friday.", 4], acts: [["Add two work blocks to the calendar", "confirmed", "read back from Google Calendar"]] },
   { id: "obl_a04", state: "active", kind: "other", title: "Return the drill to Lotte", due: -5, quote: ["WhatsApp, Lotte", "heb je de boormachine nog nodig?", 12], snoozed: true },
   { id: "obl_a05", state: "active", kind: "bill", title: "Car insurance renewal", due: 9, quote: ["Gmail", "Your policy renews on the 15th. Reply to change your cover.", 3], prep: "This year's price is 6% higher; last year's cover is unchanged.", acts: [["Send the renewal question to the insurer", "known_not_sent"]] },
   { id: "obl_a06", state: "active", kind: "meeting", title: "Parent evening at school", due: [1, 19, 0], quote: ["Gmail, School", "Parent evening is tomorrow from 19:00 in room 2.14.", 5], acts: [["Add a calendar event", "unknown"]] },
   { id: "obl_a07", state: "active", kind: "other", title: "Fiets naar de herstelling brengen", due: 4, quote: ["Telegram, Fietsenmaker", "Je kan de fiets donderdag binnenbrengen.", 2] },
   { id: "obl_a08", state: "active", kind: "deadline", title: "Tax return", due: 20, quote: ["Gmail", "Your tax return is ready to check online.", 10], prep: "Last year's return and this year's pay slips are listed; two receipts are missing." },
-  { id: "obl_a09", state: "active", kind: "other", title: "Buy a present for Mum", due: 28, quote: ["WhatsApp, Family", "não te esqueças da prenda da mãe!", 7] },
+  { id: "obl_a09", state: "active", kind: "other", title: "Buy a present for Mum", due: 28, quote: ["WhatsApp, Family", "don't forget Mum's present!", 7] },
   { id: "obl_a10", state: "active", kind: "travel", title: "Train tickets to Amsterdam", due: 15, quote: ["Telegram, Noor", "kom je de 20ste naar Amsterdam?", 3], prep: "The 08:52 train is the cheapest; a return is 58 euro.", acts: [["Add the trip to the calendar", "confirmed", "read back from Google Calendar"]] },
   { id: "obl_a11", state: "active", kind: "other", title: "Call the landlord", due: null, quote: ["WhatsApp, Landlord", "Can you call me about the heating?", 21] },
   { id: "obl_a12", state: "active", kind: "bill", title: "Phone bill", due: 0, quote: ["Gmail", "Your phone bill is ready.", 4] },
   { id: "obl_w01", state: "waiting_user", kind: "meeting", title: "Pick a time for the thesis meeting", due: 3, quote: ["Gmail, Supervisor", "Tuesday or Wednesday afternoon, which suits you?", 1], next: "Choose Tuesday or Wednesday." },
-  { id: "obl_w02", state: "waiting_user", kind: "travel", title: "Confirmar o hotel no Porto", due: 18, quote: ["Gmail, Hotel", "Por favor confirme a sua reserva até dia 20.", 2], prep: "The booking is for two nights; free cancellation until the 18th." },
+  { id: "obl_w02", state: "waiting_user", kind: "travel", title: "Confirm the hotel in Porto", due: 18, quote: ["Gmail, Hotel", "Please confirm your booking by the 20th.", 2], prep: "The booking is for two nights; free cancellation until the 18th." },
   { id: "obl_w03", state: "waiting_user", kind: "other", title: "Say yes or no to the book club", due: null, quote: ["Telegram, Book club", "are you in for January?", 16] },
   { id: "obl_x01", state: "waiting_external", kind: "other", title: "Refund from the webshop", due: 7, uncertain: true, quote: ["Gmail, Webshop", "Your return was received. The refund follows within 14 days.", 8] },
   { id: "obl_x02", state: "waiting_external", kind: "meeting", title: "Reply from the dentist about January", due: null, quote: ["Gmail, Dentist", "We will let you know about January shortly.", 6] },
@@ -345,7 +345,7 @@ export function buildSeed(now: number, base: SeedBase): Seed {
       note("n16", "note", "Bike lock code is kept in the password manager, not here", "owner", 19, 9),
       note("n17", "profile", "Prefers the window seat on trains", "derived", 15, 3, [from(TG, 15)]),
       note("n18", "note", "Noor lives near Amsterdam Centraal", "derived", 3, null, [from(THEIR_WA, 3)]),
-      note("n19", "note", "O ginásio cobra a quota no dia 5", "derived", 33, 27, [from(MY_WA, 33)]),
+      note("n19", "note", "The gym charges its fee on the 5th", "derived", 33, 27, [from(MY_WA, 33)]),
       note("n20", "note", "Thesis supervisor answers email on Mondays", "derived", 18, 1, [from(THEIR_MAIL, 18), { label: "a source that is gone", at: null }]),
       note("n21", "profile", "Vegetarian", "owner", 45, 6, [from(APP, 45)]),
     ],

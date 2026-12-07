@@ -72,7 +72,10 @@ plugin, TypeScript, Vitest, jsdom, Testing Library and type packages) are not di
 | [tailwindcss](https://www.npmjs.com/package/tailwindcss) 4.3 (generated CSS only) | MIT | Utility CSS in the built stylesheet |
 | Geist and Geist Mono via [@fontsource/geist-sans](https://www.npmjs.com/package/@fontsource/geist-sans) and [@fontsource/geist-mono](https://www.npmjs.com/package/@fontsource/geist-mono) 5.3, Latin subsets | SIL Open Font License 1.1 | The app's typefaces, served locally |
 | Hyaline design system v4 (`app/design/hyaline/`, `app/public/hyaline/`) | Rodrigo Eloi De Sousa's own design system; its Lucide icons are ISC | Tokens, `bundle.css`, `bundle.js`, the app icon and component references |
-| [KokonutUI](https://kokonutui.com) components, when a slice adds one from the shadcn registry | MIT, (c) 2025 kokonutUI; the notice travels with each copied component | Specific interactive components |
+| [KokonutUI](https://kokonutui.com) components, added from the shadcn registry (`@kokonutui`, `app/components.json`) and kept unchanged: `ai-text-loading` 2.0.0 (`app/src/components/kokonutui/ai-text-loading.tsx`, 7 Dec 2026) | MIT, (c) 2025 kokonutUI; the notice travels with each copied component | Specific interactive components: John's "writing" state in the chat (BigBrainUI AI-05) |
+| [React Bits](https://reactbits.dev) `StatusMark` (DavidHDev/react-bits, added with `npx shadcn@latest add @react-bits/StatusMark-TS-TW`, 7 Dec 2026), kept unchanged in `app/src/components/StatusMark.tsx` | MIT with the Commons Clause, (c) DavidHDev (react-bits@c58b18c): free to use and change, not to sell as the software itself | John's state mark in the header (BigBrainUI RM-28) and the follow-through ring on a phone's focus card |
+| [clsx](https://www.npmjs.com/package/clsx) 2.1 | MIT, (c) Luke Edwards | Class joining in `cn` (`app/src/lib/utils.ts`), which KokonutUI components import |
+| [tailwind-merge](https://www.npmjs.com/package/tailwind-merge) 3.7 | MIT, (c) Dany Castillo | Resolves conflicting Tailwind classes in `cn`, so the app's classes override a KokonutUI component's defaults |
 
 ## Python packages (development only, not distributed)
 

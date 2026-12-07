@@ -54,10 +54,6 @@ export function setReducedMotion(reduce: boolean): void {
   env.reduceMotion = reduce
 }
 
-export function setLightScheme(light: boolean): void {
-  env.lightScheme = light
-}
-
 export function resetEnvironment(): void {
   env.width = 1280
   env.reduceMotion = false

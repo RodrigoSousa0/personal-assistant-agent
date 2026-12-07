@@ -1,10 +1,13 @@
 /*
- * APP-7, the agent console. Hyaline stays the token source; this file re-tunes its tokens for a dense
- * desktop workspace (graphite with a slight teal bias, dark first) and improves its components in the
- * `components` layer, so every screen inherits the new look without a second design system.
+ * APP-7, the agent console, on BigBrainUI (KokonutUI's catalog look). Hyaline's class names stay;
+ * this file sets its tokens to BigBrainUI's values and re-shapes its components in the `components`
+ * layer, so every desktop screen inherits the new look without a second design system: pure white
+ * or pure black, one hairline (`line`) instead of cards and shadows, square cells, pill buttons,
+ * Geist set tight, and one chrome colour, leaf green, for codes. The phone has its own kit
+ * (src/phone/ui.tsx, BigBrainUI Mobile); only the shell's chrome is shared.
  *
- * The one rule kept from APP-6: Lagoon marks the next action, the selected item and focus, nothing
- * else. Waiting on the owner is amber, broken is red, prepared or informative is blue, done is green.
+ * The one rule kept from APP-6: the accent (ink-on-ink, no hue: a bright accent read as decoration)
+ * marks the next action, the selected item and focus, nothing else. Waiting on the owner is amber, broken is red, prepared or informative is grey, done is green.
  *
  * APP-9 design rules, inherited by every screen: type scale 16 body, 14 secondary, 12 meta (never
  * smaller, no half sizes), 20 and 26 for titles. Three radii: 6 controls, 10 cards, 999 chips.
@@ -16,96 +19,99 @@
   :root,
   [data-theme="dusk"] {
     color-scheme: dark;
-    --field-base: #0b0e0f;
-    --field-deep: #0b0e0f;
-    --canvas: #0b0e0f;
-    --surface: #111516;
-    --surface-raised: #151a1b;
-    --surface-overlay: #171c1e;
-    --glass-1: #111516;
-    --glass-2: #151a1b;
-    --glass-3: rgb(23 28 30 / 98%);
-    --glass-control: rgb(255 255 255 / 5%);
-    --glass-control-hover: rgb(255 255 255 / 9%);
-    --glass-rim: rgb(255 255 255 / 7%);
-    --glass-edge: rgb(0 0 0 / 40%);
-    --scrim: rgb(3 6 7 / 64%);
-    --ink: #e8eeee;
-    --ink-muted: #96a3a4;
-    --ink-disabled: #5a6566;
-    --line: rgb(255 255 255 / 7%);
+    --field-base: #000000;
+    --field-deep: #000000;
+    --canvas: #000000;
+    --surface: #0a0a0a;
+    --surface-raised: #0a0a0a;
+    --surface-overlay: #0a0a0a;
+    --glass-1: #000000;
+    --glass-2: #0a0a0a;
+    --glass-3: #0a0a0a;
+    --glass-control: rgb(255 255 255 / 7%);
+    --glass-control-hover: rgb(255 255 255 / 12%);
+    --glass-rim: rgb(255 255 255 / 14%);
+    --glass-edge: rgb(255 255 255 / 14%);
+    --scrim: rgb(0 0 0 / 60%);
+    --ink: #ffffff;
+    --ink-muted: rgb(255 255 255 / 60%);
+    --ink-disabled: rgb(255 255 255 / 35%);
+    --line: rgb(255 255 255 / 14%);
     --line-strong: rgb(255 255 255 / 40%);
-    --focus: #5fe0d0;
-    --positive: #4fd6a0;
-    --warning: #f5b94a;
-    --danger: #ff7b7b;
-    --info: #86b4ff;
-    --accent: #5fe0d0;
-    --on-accent: #03211e;
-    --accent-text: #8cebdf;
-    --accent-soft: rgb(95 224 208 / 13%);
+    --focus: rgb(255 255 255 / 35%);
+    --positive: #34d399;
+    --warning: #fbbf24;
+    --danger: #f87171;
+    --info: #a1a1aa;
+    --accent: #ffffff;
+    --on-accent: #000000;
+    --accent-text: #ffffff;
+    --accent-soft: rgb(255 255 255 / 7%);
+    --leaf: #3bb44b;
     --shadow-rim: none;
     --shadow-float: none;
-    --shadow-overlay: 0 1px 0 rgb(255 255 255 / 4%) inset, 0 24px 48px -16px rgb(0 0 0 / 70%), 0 2px 8px rgb(0 0 0 / 40%);
-    --jc-raise: 0 1px 0 rgb(255 255 255 / 4%) inset, 0 10px 30px -14px rgb(0 0 0 / 70%);
-    --jc-hover: rgb(255 255 255 / 3.5%);
-    --jc-select: rgb(95 224 208 / 9%);
-    --jc-stripe-held: #5fe0d0;
-    --jc-thread-on: #96a3a4;
-    --jc-thread-off: rgb(255 255 255 / 24%);
+    --shadow-overlay: 0 0 0 1px rgb(255 255 255 / 14%), 0 6px 20px -10px rgb(0 0 0 / 80%);
+    --jc-raise: none;
+    --jc-hover: rgb(255 255 255 / 7%);
+    --jc-select: rgb(255 255 255 / 10%);
+    --jc-stripe-held: rgb(255 255 255 / 60%);
+    --jc-thread-on: rgb(255 255 255 / 60%);
+    --jc-thread-off: rgb(255 255 255 / 45%);
   }
 
   [data-theme="day"] {
     color-scheme: light;
-    --field-base: #f6f7f7;
-    --field-deep: #f6f7f7;
-    --canvas: #f6f7f7;
-    --surface: #ffffff;
-    --surface-raised: #fbfcfc;
+    --field-base: #ffffff;
+    --field-deep: #ffffff;
+    --canvas: #ffffff;
+    --surface: #fafafa;
+    --surface-raised: #fafafa;
     --surface-overlay: #ffffff;
     --glass-1: #ffffff;
-    --glass-2: #fbfcfc;
-    --glass-3: rgb(255 255 255 / 99%);
-    --glass-control: rgb(13 30 32 / 4%);
-    --glass-control-hover: rgb(13 30 32 / 8%);
-    --glass-rim: #e3e8e8;
-    --glass-edge: rgb(0 0 0 / 3%);
-    --scrim: rgb(13 22 24 / 32%);
-    --ink: #0d1415;
-    --ink-muted: #4d5a5b;
-    --ink-disabled: #8b9697;
-    --line: #e3e8e8;
-    --line-strong: rgb(13 20 21 / 45%);
-    --focus: #0b6b63;
-    --positive: #0a6b4a;
-    --warning: #8a5a00;
-    --danger: #b42318;
-    --info: #1d4fd1;
-    --accent: #0b6b63;
+    --glass-2: #fafafa;
+    --glass-3: #ffffff;
+    --glass-control: rgb(0 0 0 / 5%);
+    --glass-control-hover: rgb(0 0 0 / 9%);
+    --glass-rim: rgb(0 0 0 / 13%);
+    --glass-edge: rgb(0 0 0 / 13%);
+    --scrim: rgb(0 0 0 / 40%);
+    --ink: #000000;
+    --ink-muted: rgb(0 0 0 / 60%);
+    --ink-disabled: rgb(0 0 0 / 35%);
+    --line: rgb(0 0 0 / 13%);
+    --line-strong: rgb(0 0 0 / 45%);
+    --focus: rgb(0 0 0 / 25%);
+    /* The components' accents (emerald, amber, red; info is a grey), a shade deep enough for text on white. */
+    --positive: #047857;
+    --warning: #92400e;
+    --danger: #b91c1c;
+    --info: #52525b;
+    --accent: #000000;
     --on-accent: #ffffff;
-    --accent-text: #095c55;
-    --accent-soft: rgb(11 107 99 / 10%);
-    --shadow-overlay: 0 24px 48px -18px rgb(13 30 32 / 18%), 0 2px 8px rgb(13 30 32 / 6%);
-    --jc-raise: 0 10px 30px -16px rgb(13 30 32 / 22%), 0 1px 2px rgb(13 30 32 / 5%);
-    --jc-hover: rgb(13 30 32 / 3%);
-    --jc-select: rgb(11 107 99 / 7%);
-    --jc-stripe-held: #0b6b63;
-    --jc-thread-on: #4d5a5b;
-    --jc-thread-off: rgb(13 20 21 / 34%);
+    --accent-text: #000000;
+    --accent-soft: rgb(0 0 0 / 5%);
+    --leaf: #15852a;
+    --shadow-overlay: 0 0 0 1px rgb(0 0 0 / 8%), 0 1px 2px 0 rgb(0 0 0 / 4%), 0 6px 20px -10px rgb(0 0 0 / 12%);
+    --jc-raise: none;
+    --jc-hover: rgb(0 0 0 / 5%);
+    --jc-select: rgb(0 0 0 / 7%);
+    --jc-stripe-held: rgb(0 0 0 / 60%);
+    --jc-thread-on: rgb(0 0 0 / 60%);
+    --jc-thread-off: rgb(0 0 0 / 45%);
   }
 
   /* Hyaline names the family "Geist"; the bundled Fontsource face is "Geist Sans". */
   :root {
-    --jc-fs-body: 16px;
+    --jc-fs-body: 15px;
     --jc-fs-secondary: 14px;
     --jc-fs-meta: 12px;
     --jc-fs-title: 20px;
-    --jc-fs-heading: 26px;
+    --jc-fs-heading: 40px;
     --radius-xs: 6px;
     --radius-sm: 6px;
     --radius-md: 6px;
-    --radius-lg: 10px;
-    --radius-xl: 10px;
+    --radius-lg: 0;
+    --radius-xl: 0;
     --radius-full: 999px;
     --font-display: "Geist Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
     --font-text: "Geist Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -135,36 +141,25 @@
 
   @media (max-width: 719.98px) {
     html {
+      /* The phone scrolls the document under a 56px sticky top bar and a docked tab bar. */
+      scroll-padding-top: 64px;
       scroll-padding-bottom: calc(64px + max(12px, env(safe-area-inset-bottom)) + 16px);
     }
   }
 
+  /* Codes are the chrome's one colour: leaf green, Geist Mono (BigBrainUI's catalog codes). */
   .jc-code {
     font-family: "Geist Mono", var(--font-mono);
     font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    color: var(--leaf);
   }
 
   /* Hyaline sets counts, badges, list meta and table heads in mono; here only codes are. */
   .hy-badge,
-  .hy-table th,
-  .hy-statusbar,
   .hy-sidebar__count,
-  .hy-list__meta,
-  .hy-cellrow__value,
-  .hy-cal__dow,
-  .hy-heat__label,
-  .hy-chart__label,
-  .hy-sidebar__heading,
-  .hy-menu__label,
-  .hy-week__day,
-  .hy-meta.hy-num,
-  .hy-trace__time {
+  .hy-meta.hy-num {
     font-family: var(--font-text);
-  }
-
-  .hy-title {
-    font-size: var(--jc-fs-body);
-    font-weight: 600;
   }
 
   /* ------------------------------------------------- Hyaline, improved */
@@ -172,19 +167,10 @@
   .hy-glass {
     background: var(--surface);
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: 0;
     box-shadow: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-  }
-
-  .hy-glass--card,
-  .hy-glass--2 {
-    border-radius: 10px;
-  }
-
-  .hy-glass--2 {
-    background: var(--surface-raised);
   }
 
   .hy-glass--3 {
@@ -194,14 +180,14 @@
   }
 
   .hy-title {
-    font-size: 16px;
-    line-height: 1.35;
-    font-weight: 600;
+    font-size: 15px;
+    line-height: 1.5;
+    font-weight: 500;
     letter-spacing: -0.01em;
   }
 
   .hy-label {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
   }
 
@@ -214,18 +200,19 @@
     letter-spacing: 0;
   }
 
+  /* BigBrainUI's section heading: type does the decorating, set tight and flush left. */
   .hy-display-sm {
     font-size: 26px;
-    line-height: 1.2;
-    letter-spacing: -0.02em;
+    line-height: 1.15;
+    letter-spacing: -0.045em;
     font-weight: 600;
   }
 
   /* Buttons: 6px corners, a quiet resting fill, a crisp border; the primary is the accent. */
   .hy-btn {
     --hy-h: 36px;
-    border-radius: 6px;
-    font-size: 14px;
+    border-radius: 999px;
+    font-size: 13px;
     font-weight: 500;
     border: 1px solid var(--line);
     background: var(--glass-control);
@@ -247,20 +234,8 @@
 
   .hy-btn--sm {
     --hy-h: 30px;
-    padding: 0 10px;
-    font-size: 14px;
-  }
-
-  .hy-btn--lg {
-    font-size: 16px;
-  }
-
-  .hy-seg__item {
-    font-size: 14px;
-  }
-
-  .hy-lead {
-    font-size: 16px;
+    padding: 0 12px;
+    font-size: 13px;
   }
 
   .hy-btn--icon {
@@ -272,8 +247,8 @@
     background: var(--accent);
     color: var(--on-accent);
     border-color: transparent;
-    box-shadow: none;
-    font-weight: 600;
+    box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 14%), 0 1px 2px 0 rgb(0 0 0 / 16%);
+    font-weight: 500;
   }
 
   .hy-btn--primary:hover {
@@ -400,12 +375,25 @@
     border-bottom: 1px solid var(--line);
   }
 
+  /* A plain icon in a fixed column, coloured by its tone: BigBrainUI keeps fills for controls, so a
+     row's icon carries no chip behind it. */
   .hy-list__icon {
     width: 26px;
     height: 26px;
-    border-radius: 6px;
-    background: var(--glass-control);
-    border: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+    border: 0;
+  }
+
+  .hy-cellrow__icon {
+    background: none;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .hy-list__icon svg {
+    width: 18px;
+    height: 18px;
   }
 
   .hy-list__body {
@@ -431,7 +419,7 @@
   }
 
   .hy-banner {
-    border-radius: 10px;
+    border-radius: 0;
     background: color-mix(in srgb, var(--hy-tone, var(--ink-muted)) 8%, var(--surface));
     border: 1px solid color-mix(in srgb, var(--hy-tone, var(--ink-muted)) 25%, transparent);
     box-shadow: none;
@@ -457,7 +445,7 @@
   }
 
   .hy-cmd {
-    border-radius: 10px;
+    border-radius: 0;
   }
 
   .hy-cmd__item {
@@ -476,11 +464,11 @@
   }
 
   .hy-toast {
-    border-radius: 10px;
+    border-radius: 0;
   }
 
   .hy-empty__icon {
-    border-radius: 10px;
+    border-radius: 0;
   }
 
   .hy-evidence {
@@ -511,8 +499,7 @@
   }
 
   .hy-msg__mark,
-  .john-mark,
-  .hy-sidebar__mark {
+  .john-mark {
     background: var(--ink);
     color: var(--canvas);
     border: 0;
@@ -563,7 +550,6 @@
     min-height: 0;
     border-right: 1px solid var(--line);
     background: var(--surface);
-    overflow: hidden;
   }
 
   /* The Hyaline sidebar, flattened into a column of the workspace. */
@@ -574,11 +560,6 @@
     gap: 14px;
     border-radius: 0;
     border-width: 0 1px 0 0;
-  }
-
-  .hy-sidebar__brand {
-    padding: 4px 6px;
-    gap: 10px;
   }
 
   .hy-sidebar__group {
@@ -606,31 +587,23 @@
   }
 
   .hy-sidebar__item[aria-current="page"] {
-    background: var(--glass-control-hover);
     color: var(--ink);
-    box-shadow: none;
   }
 
   .hy-sidebar__item[aria-current="page"] svg {
     color: var(--accent-text);
   }
 
-  .hy-sidebar__count,
-  .jc-nav-count {
+  .hy-sidebar__count {
     margin-left: auto;
     min-width: 20px;
     height: 18px;
     padding: 0 5px;
     display: inline-grid;
     place-items: center;
-    border-radius: 6px;
+    border-radius: 999px;
     font: 500 12px/1 var(--font-text);
     font-variant-numeric: tabular-nums;
-    color: var(--ink-muted);
-    background: var(--glass-control);
-  }
-
-  .hy-sidebar__count {
     color: var(--warning);
     background: color-mix(in srgb, var(--warning) 13%, transparent);
   }
@@ -656,8 +629,7 @@
     position: relative;
   }
 
-  .jc-desk[data-rail="true"] .hy-sidebar__item .hy-sidebar__count,
-  .jc-desk[data-rail="true"] .hy-sidebar__item .jc-nav-count {
+  .jc-desk[data-rail="true"] .hy-sidebar__item .hy-sidebar__count {
     position: absolute;
     top: 1px;
     right: -2px;
@@ -736,13 +708,21 @@
     background: var(--surface);
   }
 
+  /* A screen with nothing to inspect gives the rail's width back to the page. */
+  .jc-desk[data-wide="true"]:has(.jc-inspector__body:empty) {
+    grid-template-columns: var(--jc-side, 248px) minmax(0, 1fr);
+  }
+
+  .jc-desk[data-wide="true"]:has(.jc-inspector__body:empty) .jc-inspector {
+    display: none;
+  }
+
   .jc-inspector__body {
     flex: 1 1 0;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
-
 
   .jc-pane {
     padding: 18px 20px 28px;
@@ -755,44 +735,72 @@
     max-width: 960px;
   }
 
-  /* Docked to the bottom edge like a native tab bar: the home indicator's inset is its own
-     padding, so the icons sit above it and the glass runs to the edge. */
+  /* The phone's tab bar, on BigBrainUI Mobile's kit: a solid card surface with one hairline,
+     floating 12px above the home indicator. No blur: on a phone blur belongs over media only. */
   .hy-tabbar {
-    background: color-mix(in srgb, var(--surface-overlay) 88%, transparent);
-    border: 0;
-    border-top: 1px solid var(--line);
-    border-radius: 0;
-    -webkit-backdrop-filter: blur(16px) saturate(1.4);
-    backdrop-filter: blur(16px) saturate(1.4);
-    height: calc(60px + env(safe-area-inset-bottom));
-    padding: 4px max(4px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left));
+    background: var(--kit-card);
+    border: 1px solid var(--kit-border);
+    border-radius: 10px;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    height: 56px;
+    padding: 0 4px;
+  }
+
+  /* The centre action: MobileShell's accent circle, inside the bar so the bar stays one quiet
+     strip; the filled circle alone marks it as the one verb and not a sixth place. */
+  .jc-tab-action {
+    justify-self: center;
+    align-self: center;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--on-accent);
+    transition: transform 120ms var(--ease-out);
+  }
+
+  .jc-tab-action svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .jc-tab-action:active {
+    transform: scale(0.94);
+  }
+
+  .jc-tab-action:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 4px;
   }
 
   .hy-tabbar__item svg {
     padding: 4px 16px;
   }
 
-  /* The docked tab bar is 60px plus the home indicator's inset: the page ends that far up plus a
-     breath, so its last row is never under the bar (real-phone test). */
+  /* The floating tab bar is 56px tall and sits max(12px, the safe area) above the bottom edge: the
+     page ends that far up plus a breath, so its last row is never under the bar (real-phone test). */
   .jc-clear-tabbar {
-    --jc-tabbar-clear: calc(60px + env(safe-area-inset-bottom) + 24px);
+    --jc-tabbar-clear: calc(56px + max(12px, env(safe-area-inset-bottom)) + 24px);
     padding-bottom: var(--jc-tabbar-clear);
   }
 
   .jc-clear-tabbar--chat {
-    --jc-tabbar-clear: calc(60px + env(safe-area-inset-bottom) + 8px);
+    --jc-tabbar-clear: calc(56px + max(12px, env(safe-area-inset-bottom)) + 12px);
   }
 
   /* While the owner types in the chat on a phone the keyboard is up: the tab bar steps aside and
      the thread gets its room. */
-  [data-layout="phone"]:has(.jc-composer textarea:focus) .jc-tabbar {
+  [data-layout="phone"]:has([data-composer] textarea:focus) .jc-tabbar {
     display: none;
   }
 
-  [data-layout="phone"]:has(.jc-composer textarea:focus) .jc-clear-tabbar--chat {
+  [data-layout="phone"]:has([data-composer] textarea:focus) .jc-clear-tabbar--chat {
     --jc-tabbar-clear: 12px;
   }
-
 
   .hy-tabbar__item {
     position: relative;
@@ -832,9 +840,11 @@
     display: inline-grid;
   }
 
+  /* The active tab's indicator: a pill behind the icon (Material 3's active indicator), in the
+     kit's muted fill so the only colour in the bar is a count that needs the owner. */
   .jc-tab-pill {
-    border-radius: 6px;
-    background: var(--accent-soft);
+    border-radius: 999px;
+    background: var(--kit-muted);
   }
 
   /* More -> Sources: one segment per source, grouped by state, over a legend that carries the
@@ -883,7 +893,7 @@
   }
 
   .jc-health [data-state="ok"] { --jc-health: var(--positive); }
-  .jc-health [data-state="failing"] { --jc-health: var(--warning); }
+  .jc-health [data-state="failing"] { --jc-health: var(--danger); }
   .jc-health [data-state="paused"] { --jc-health: var(--ink-muted); }
   .jc-health [data-state="off"] { --jc-health: color-mix(in srgb, var(--ink-muted) 40%, transparent); }
 
@@ -902,15 +912,17 @@
     padding: 0 5px;
     display: inline-grid;
     place-items: center;
-    border-radius: 6px;
+    border-radius: 999px;
     font: 600 12px/1 var(--font-text);
     font-variant-numeric: tabular-nums;
-    color: var(--on-accent);
-    background: var(--warning);
+    color: #fff;
+    background: var(--kit-danger);
+    /* A ring in the bar's colour keeps the badge off the icon it overlaps. */
+    box-shadow: 0 0 0 2px var(--kit-card);
   }
 
   .hy-nav {
-    border-radius: 10px;
+    border-radius: 0;
     padding: 4px;
   }
 
@@ -954,7 +966,7 @@
 
   @media (max-width: 719.98px) {
     .jc-display {
-      font-size: 30px;
+      font-size: 26px;
     }
   }
 
@@ -972,21 +984,6 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
-  }
-
-  .john-status::before {
-    content: "";
-    width: 7px;
-    height: 7px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--positive);
-  }
-
-  .john-status[data-tone="warning"]::before {
-    border-radius: 1px;
-    background: var(--warning);
-    transform: rotate(45deg);
   }
 
   .jc-search-btn {
@@ -1123,6 +1120,12 @@
     overflow: clip;
   }
 
+  /* The clip keeps the panel's edges, but an open menu (Snooze, a note's menu) must float past them. */
+  .john-panel:has([aria-expanded="true"]),
+  [data-layout="phone"] .john-panel:has([aria-expanded="true"]) {
+    overflow: visible;
+  }
+
   .john-panel > .hy-list > .hy-list__row:first-child {
     border-top: 1px solid var(--line);
   }
@@ -1207,7 +1210,7 @@
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--surface-overlay);
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+    box-shadow: var(--shadow-overlay);
   }
 
   /* In a row the buttons sit at the right edge, so the popover opens leftward from there. */
@@ -1502,7 +1505,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 10px 12px;
-    border-radius: 10px;
+    border-radius: 0;
     border: 1px solid var(--line);
     background: var(--surface-raised);
   }
@@ -1544,7 +1547,7 @@
     grid-template-columns: 16px minmax(0, 1fr);
     gap: 2px 10px;
     padding: 12px 14px;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface-raised);
     border: 1px solid var(--line);
   }
@@ -1595,9 +1598,11 @@
     font-weight: 500;
     color: var(--ink-muted);
     cursor: pointer;
+    position: relative;
   }
 
   .jc-seg > button svg {
+    position: relative;
     width: 14px;
     height: 14px;
   }
@@ -1607,8 +1612,14 @@
   }
 
   .jc-seg > button[aria-pressed="true"] {
-    background: var(--surface-overlay);
     color: var(--ink);
+  }
+
+  .jc-seg__pill {
+    position: absolute;
+    inset: 0;
+    border-radius: 6px;
+    background: var(--surface-overlay);
     box-shadow:
       0 0 0 1px var(--line),
       0 1px 2px rgb(0 0 0 / 20%);
@@ -1616,7 +1627,7 @@
 
   @media (max-width: 719.98px) {
     .jc-seg > button {
-      height: 44px;
+      height: 36px;
       min-width: 44px;
     }
   }
@@ -1628,7 +1639,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 10px 10px 8px 14px;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface-raised);
     border: 1px solid var(--line);
     box-shadow: var(--jc-raise);
@@ -1665,14 +1676,9 @@
     opacity: 1;
   }
 
-  .jc-composer textarea:focus-visible,
+  [data-composer] textarea:focus-visible,
   .jc-composer input:focus-visible {
     outline: none;
-  }
-
-  .jc-composer__label {
-    font: 600 12px/1.2 var(--font-text);
-    color: var(--ink-muted);
   }
 
   .jc-composer__bar {
@@ -1689,7 +1695,7 @@
     margin-left: auto;
     width: 34px;
     height: 34px;
-    border-radius: 6px;
+    border-radius: 999px;
     padding: 0;
     transition: transform 140ms var(--ease-out);
   }
@@ -1745,6 +1751,29 @@
       width: 44px;
       height: 44px;
     }
+  }
+
+  /* The composer's frame (KokonutUI AI composer): one step off the field, suggestions on top. */
+  .jc-composer-tray {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 0;
+    background: var(--glass-control);
+    border: 1px solid var(--line);
+  }
+
+  .jc-composer-tray > .jc-suggest {
+    padding: 2px 2px 0;
+  }
+
+  .jc-composer-tray > .jc-suggest > button {
+    background: var(--surface-raised);
+  }
+
+  .jc-composer-tray > .jc-composer {
+    border-radius: 6px;
   }
 
   /* --------------------------------------------------------- chat */
@@ -1811,6 +1840,29 @@
     flex-direction: column;
     gap: 22px;
     padding: 20px 4px 24px;
+    min-height: 100%;
+  }
+
+  .jc-welcome {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    margin: auto 0;
+    padding: 32px 12px;
+    text-align: center;
+  }
+
+  .jc-welcome__mark {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    font-size: 28px;
+  }
+
+  .jc-welcome__title {
+    font: 600 20px/1.3 var(--font-text);
+    color: var(--ink);
   }
 
   .jc-bubble {
@@ -1841,6 +1893,11 @@
     line-height: 1.6;
   }
 
+  /* An answer reads at a comfortable line length even when the chat column is wide. */
+  .jc-answer p {
+    max-width: 68ch;
+  }
+
   .jc-answer .hy-msg__mark {
     width: 24px;
     height: 24px;
@@ -1860,6 +1917,8 @@
     font-size: 12px;
     color: var(--ink);
     text-decoration: none;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   a.jc-cite:hover {
@@ -1883,26 +1942,13 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 18px;
-    padding: 0 6px;
-    border-radius: 6px;
     font: 500 12px/1 var(--font-text);
     color: var(--ink-muted);
-    background: var(--glass-control);
-    border: 1px solid var(--line);
   }
 
   .jc-iface svg {
     width: 11px;
     height: 11px;
-  }
-
-  .jc-iface[data-iface="telegram"] {
-    color: var(--info);
-  }
-
-  .hy-typing i {
-    background: var(--accent);
   }
 
   /* -------------------------------------------- the decision card */
@@ -1912,7 +1958,7 @@
     flex-direction: column;
     gap: 12px;
     padding: 14px 16px;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface-raised);
     border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--line));
     box-shadow: inset 3px 0 0 var(--warning);
@@ -1981,7 +2027,7 @@
   }
 
   .hy-beam::before {
-    border-radius: 10px;
+    border-radius: 0;
   }
 
   /* Quiet "not available yet" note: one muted sentence, no badge, never a dashed box. */
@@ -1999,11 +2045,6 @@
     width: 16px;
     height: 16px;
     flex: none;
-  }
-
-  .john-note {
-    background: var(--surface-raised);
-    border: 1px solid var(--line);
   }
 
   /* An empty state may keep the grid: it is the one place the field shows through. */
@@ -2055,24 +2096,20 @@
   .jc-map {
     position: relative;
     width: 100%;
-    border-radius: 10px;
+    border-radius: 0;
     border: 1px solid var(--line);
     background:
       radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 60%),
       var(--surface);
-    overflow: hidden;
+    overflow: auto hidden;
   }
 
+  /* Below its 800-unit viewBox the map would shrink its labels under 12px; it scrolls instead. */
   .jc-map svg {
     display: block;
     width: 100%;
+    min-width: 800px;
     height: auto;
-  }
-
-  .jc-map__ring {
-    fill: none;
-    stroke: var(--line);
-    stroke-dasharray: 2 5;
   }
 
   .jc-map__edge {
@@ -2190,7 +2227,7 @@
   .jc-tl {
     position: relative;
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface);
     padding: 16px 16px 12px;
     overflow-x: auto;
@@ -2200,6 +2237,11 @@
     display: block;
     width: 100%;
     height: auto;
+  }
+
+  /* The wide timeline's text is set in viewBox units: below 760px it would shrink under 12px. */
+  .jc-tl svg[viewBox^="0 0 760 "] {
+    min-width: 760px;
   }
 
   .jc-tl__axis {
@@ -2298,7 +2340,7 @@
     flex-direction: column;
     gap: 16px;
     padding: 18px 20px 20px;
-    border-radius: 10px;
+    border-radius: 0;
     border: 1px solid var(--line);
     background: var(--surface);
   }
@@ -2309,7 +2351,7 @@
     align-items: center;
     gap: 12px;
     padding: 18px 16px;
-    border-radius: 10px;
+    border-radius: 0;
     background: var(--surface-raised);
     border: 1px solid var(--line);
   }
@@ -2330,7 +2372,7 @@
     width: 44px;
     height: 44px;
     padding: 10px;
-    border-radius: 10px;
+    border-radius: 0;
     border: 1px solid var(--line);
     background: var(--surface);
     color: var(--ink);
@@ -2365,7 +2407,6 @@
     align-items: center;
     gap: 6px;
     padding: 3px 10px;
-    border-radius: 999px;
     border: 1px solid var(--line);
     background: var(--surface-raised);
     font-size: 12px;
@@ -2431,6 +2472,55 @@
     height: 16px;
     margin-top: 2px;
     color: var(--warning);
+  }
+
+  [data-layout="phone"] .jc-net {
+    border-radius: var(--radius-kit-md);
+    border-color: var(--kit-border);
+    background: var(--kit-card);
+    padding: 16px;
+  }
+
+  [data-layout="phone"] .jc-net h2 {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--kit-fg);
+  }
+
+  [data-layout="phone"] .jc-net__map {
+    border-radius: var(--radius-kit-sm);
+    border-color: var(--kit-border);
+    background: var(--kit-muted);
+  }
+
+  [data-layout="phone"] .jc-net__node svg {
+    border-radius: 999px;
+    border-color: var(--kit-border);
+    background: var(--kit-card);
+    color: var(--kit-fg);
+  }
+
+  [data-layout="phone"] .jc-net__node[data-on="true"] svg {
+    color: var(--kit-success);
+  }
+
+  [data-layout="phone"] .jc-net__wifi {
+    border-color: var(--kit-border);
+    background: var(--kit-card);
+    color: var(--kit-muted-fg);
+  }
+
+  [data-layout="phone"] .jc-net__facts li {
+    color: var(--kit-fg);
+  }
+
+  [data-layout="phone"] .jc-net__facts svg {
+    color: var(--kit-muted-fg);
+  }
+
+  [data-layout="phone"] .jc-net__note {
+    border-color: var(--kit-border);
+    color: var(--kit-muted-fg);
   }
 
   /* A 390px phone leaves the link about 140px: the nodes narrow so the network's name fits on it. */
@@ -2520,11 +2610,11 @@
     --jc-cell: var(--surface-raised);
   }
 
-  /* In day, raised (#fbfcfc) on the field (#f6f7f7) is too close to see on a phone's small,
-     bright screen: white cells on a slightly deeper field, as native grouped lists do. */
+  /* The phone's screen and cells are BigBrainUI Mobile's kit colours in both themes. */
+  [data-layout="phone"],
   [data-theme="day"] [data-layout="phone"] {
-    --canvas: #eef0f0;
-    --jc-cell: #ffffff;
+    --canvas: var(--kit-bg);
+    --jc-cell: var(--kit-card);
   }
 
   /* The header box steps aside, so its top row sticks for the whole page and not only inside
@@ -2567,7 +2657,7 @@
   }
 
   [data-layout="phone"] #main .hy-display-sm {
-    font-size: 32px;
+    font-size: 26px;
     line-height: 1.1;
     font-weight: 600;
     letter-spacing: -0.02em;
@@ -2587,13 +2677,14 @@
     background: none;
   }
 
-  /* Grouped cell lists: the section's heading sits on the field and its rows share one raised
-     surface with hairlines between them, instead of a bordered card holding bordered rows. */
+  /* A phone's sections are KokonutUI trays: a quiet frame one step off the field, its heading in
+     the frame's strip, and the rows on one card inside with hairlines between them. */
   [data-layout="phone"] .john-panel {
-    overflow: visible;
-    border: 0;
+    overflow: hidden;
+    padding: 0;
+    border: 1px solid var(--line);
     border-radius: 0;
-    background: none;
+    background: var(--jc-cell);
     box-shadow: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -2617,24 +2708,41 @@
     display: none;
   }
 
+  /* The shared states (loading, empty, error, partial, away, decisions) are the kit's card on a
+     phone, so a screen's fallback looks like the screen it replaces. The #main twin outranks the
+     tier-0 card rule above, which would otherwise drop the border. */
+  [data-layout="phone"] :is(.hy-empty, [aria-busy="true"] > .hy-glass--card, .hy-banner, .jc-decision),
+  [data-layout="phone"] #main :is(.hy-empty, [aria-busy="true"] > .hy-glass--card, .hy-banner, .jc-decision) {
+    border: 1px solid var(--kit-border);
+    border-radius: var(--radius-kit-md);
+    background: var(--kit-card);
+    box-shadow: none;
+  }
+
+  /* A phone sheet is portaled outside data-layout, so it goes by width; the sheet is already the card. */
+  @media (max-width: 719.98px) {
+    .jc-sheet .jc-decision {
+      border: 0;
+      padding-inline: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+  }
+
   [data-layout="phone"] .john-panel > .jc-panel-head {
-    padding: 4px 4px 8px;
+    min-height: 40px;
+    padding: 8px 16px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  [data-layout="phone"] .john-panel > .jc-panel-head .john-section-title {
+    color: var(--ink);
   }
 
   [data-layout="phone"] .john-panel > :not(.jc-panel-head) {
-    background: var(--jc-cell);
-  }
-
-  [data-layout="phone"] .john-panel > :first-child:not(.jc-panel-head),
-  [data-layout="phone"] .john-panel > .jc-panel-head + * {
-    border-top: 0;
-    border-start-start-radius: 10px;
-    border-start-end-radius: 10px;
-  }
-
-  [data-layout="phone"] .john-panel > :last-child:not(.jc-panel-head) {
-    border-end-start-radius: 10px;
-    border-end-end-radius: 10px;
+    background: none;
+    border: 0;
   }
 
   [data-layout="phone"] .john-panel > .hy-list > .hy-list__row:first-child {
@@ -2710,10 +2818,116 @@
     flex: none;
   }
 
-  [data-layout="phone"] .jc-suggest {
-    margin-inline: -16px;
-    padding-inline: 16px;
-    scroll-padding-inline: 16px;
+  [data-layout="phone"] .jc-composer-tray .jc-suggest {
+    scrollbar-width: none;
+  }
+
+  /* ------------------------------------------------- phone: Today */
+  /* John's state as an island (KokonutUI's status island in Hyaline dress): a pill on the field
+     with a live dot. The dot breathes only while John runs, and not under reduced motion. */
+  .jc-island {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    height: 32px;
+    padding: 0 12px 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--jc-cell, var(--surface-raised));
+    font: 500 14px/1 var(--font-text);
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* The bar's lead slot is a paragraph; the island inside it keeps its own type. */
+  [data-layout="phone"] .jc-eyebrow:has(.jc-island) {
+    margin-left: -4px;
+  }
+
+  /* Sheets rise from the bottom on a phone (KokonutUI's smooth drawer, Hyaline BottomSheet): the
+     thumb is already there, and the page above stays in view. */
+  /* Sheets are portaled to the body, outside the shell's data-layout, so this goes by width. */
+  @media (max-width: 719.98px) {
+    .jc-sheet {
+      top: auto;
+      left: 0;
+      width: 100%;
+      max-height: 92dvh;
+      padding-top: 0;
+      border-left: 0;
+      border-top: 1px solid var(--glass-rim);
+      border-radius: 10px 10px 0 0;
+      animation-name: jc-drawer-in;
+      animation-duration: 240ms;
+    }
+
+    /* The drawer takes its height from its content, so a body that grows from 0 would collapse. */
+    .jc-sheet__body {
+      flex: 0 1 auto;
+    }
+  }
+
+  @keyframes jc-drawer-in {
+    from {
+      transform: translateY(24px);
+      opacity: 0;
+    }
+  }
+
+  /* On a phone the next step spans the card: what John prepared needs the width, not an indent. */
+  [data-layout="phone"] .jc-next > svg {
+    display: none;
+  }
+
+  [data-layout="phone"] .jc-next {
+    grid-template-columns: 0 minmax(0, 1fr);
+    column-gap: 0;
+  }
+
+  [data-layout="phone"] .jc-next > * {
+    grid-column: 1 / -1;
+  }
+
+  /* ------------------------------------------------- phone: density */
+  /* Rows and cards read as one calm list: medium-weight titles, 4px rhythm inside, 8px between. */
+  [data-layout="phone"] .john-row__title,
+  [data-layout="phone"] button.john-row__title {
+    font-weight: 500;
+  }
+
+  [data-layout="phone"] .hy-list__row {
+    padding-block: 12px;
+  }
+
+  [data-layout="phone"] .hy-cellrow__icon {
+    width: 28px;
+    height: 28px;
+  }
+
+  [data-layout="phone"] .hy-cellrow__icon svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  [data-layout="phone"] .hy-banner {
+    gap: 8px;
+    padding: 8px 4px 8px 12px;
+    font-size: 14px;
+  }
+
+  /* A phone's badges are tinted text, not outlined pills: rows carry many, and outlines add noise. */
+  [data-layout="phone"] .hy-badge {
+    gap: 4px;
+    padding: 1px 6px;
+    border-color: transparent;
+  }
+
+  [data-layout="phone"] .hy-badge::before {
+    width: 5px;
+    height: 5px;
   }
 
   /* ------------------------------------------------- reduced motion */
@@ -2738,7 +2952,7 @@
     .jc-sheet-scrim,
     .john-sheet-in,
     .jc-eyebrow[data-bar="true"] {
-      animation: jc-fade 1ms linear;
+      animation: none;
     }
 
     [data-layout="phone"] :is(.hy-btn, .jc-suggest > button, .jc-seg > button):active:not(:disabled),

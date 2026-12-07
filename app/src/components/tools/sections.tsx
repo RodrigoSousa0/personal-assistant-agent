@@ -3,8 +3,9 @@ import type { Memory } from "@/api/types"
 import { toolLine, tryLine } from "@/api/toolLines"
 import { Switch } from "@/components/ui"
 import { useI18n } from "@/i18n"
+import { useLayout } from "@/lib/layout"
 import { skillName } from "@/lib/labels"
-import { btn, HeldCard, ReplyText, ToolForm, ToolSection, Unavailable, useToolLine } from "./parts"
+import { HeldCard, ReplyText, ToolForm, ToolSection, Unavailable, useToolBtn, useToolLine } from "./parts"
 
 // Skills read from /memory (it already carries name and state). Workflows, sites and MCP servers
 // have no read route: their list is the router's reply to `/workflows`, `/sites` and `/mcp`, shown
@@ -12,14 +13,15 @@ import { btn, HeldCard, ReplyText, ToolForm, ToolSection, Unavailable, useToolLi
 
 /** One labelled list row with a switch: the pattern every on/off on this screen uses. */
 function SwitchRow(props: { id: string; label: string; hint?: string; checked: boolean; disabled: boolean; onChange: (next: boolean) => void }) {
+  const phone = useLayout() === "phone"
   return (
-    <li className="hy-list__row min-h-14 items-center">
-      <div className="hy-list__body">
-        <p className="text-sm text-ink" id={props.id}>
+    <li className={phone ? "flex min-h-14 items-center justify-between gap-4 py-3" : "hy-list__row min-h-14 items-center"}>
+      <div className={phone ? "min-w-0" : "hy-list__body"}>
+        <p className={phone ? "text-[16px] leading-[22px] text-kit-fg" : "text-sm text-ink"} id={props.id}>
           {props.label}
         </p>
         {props.hint ? (
-          <p className="hy-meta" id={`${props.id}-hint`}>
+          <p className={phone ? "mt-0.5 text-[14px] text-kit-muted-fg" : "hy-meta"} id={`${props.id}-hint`}>
             {props.hint}
           </p>
         ) : null}
@@ -45,6 +47,7 @@ export function SkillsSection({ skills, learning }: { skills: Memory["skills"]; 
   // A frozen catalog refuses the change, so the switch is not offered as if it worked.
   const frozen = learning === "frozen"
   const acting = !line.lan && !line.waiting
+  const phone = useLayout() === "phone"
   const setLearningTo = async (on: boolean) => {
     const answer = await line.send(toolLine.skillsLearning(on))
     // Only a line that ran moves the switch; a held one waits for the owner's code on its card.
@@ -53,8 +56,8 @@ export function SkillsSection({ skills, learning }: { skills: Memory["skills"]; 
   return (
     <ToolSection id="tools-skills" title={t("tcSkills")} hint={t("tcSkillsHint")}>
       <Unavailable lan={line.lan} waiting={line.waiting} />
-      {skills.length === 0 ? <p className="hy-secondary">{t("tcNoSkills")}</p> : null}
-      <ul className="hy-list">
+      {skills.length === 0 ? <p className={phone ? "text-[14px] text-kit-muted-fg" : "hy-secondary"}>{t("tcNoSkills")}</p> : null}
+      <ul className={phone ? "divide-y divide-kit-border" : "hy-list"}>
         {skills.map((s) => {
           const on = s.state === "on"
           const next = tryLine(() => (on ? toolLine.skillDisable(s.name) : toolLine.skillEnable(s.name)))
@@ -72,7 +75,7 @@ export function SkillsSection({ skills, learning }: { skills: Memory["skills"]; 
         })}
       </ul>
       {acting ? (
-        <ul className="hy-list">
+        <ul className={phone ? "divide-y divide-kit-border" : "hy-list"}>
           <SwitchRow
             id="tools-learning"
             label={t("tcLearning")}
@@ -90,10 +93,12 @@ export function SkillsSection({ skills, learning }: { skills: Memory["skills"]; 
 }
 
 export function WorkflowsSection() {
+  const btn = useToolBtn()
   const { t } = useI18n()
   const line = useToolLine()
   const archivedId = useId()
   const [archived, setArchived] = useState(false)
+  const phone = useLayout() === "phone"
   if (line.lan || line.waiting) {
     return (
       <ToolSection id="tools-workflows" title={t("tcWorkflows")} hint={t("tcWorkflowsHint")}>
@@ -107,8 +112,8 @@ export function WorkflowsSection() {
         <button type="button" className={btn} disabled={line.off} onClick={() => void line.send(toolLine.workflows(archived))}>
           {t("tcShowWorkflows")}
         </button>
-        <label className="hy-secondary inline-flex min-h-12 cursor-pointer items-center gap-2 md:min-h-8" htmlFor={archivedId}>
-          <input id={archivedId} type="checkbox" className="size-5 accent-[var(--accent)]" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
+        <label className={phone ? "inline-flex min-h-11 cursor-pointer items-center gap-2 text-[16px] text-kit-fg" : "hy-secondary inline-flex min-h-12 cursor-pointer items-center gap-2 lg:min-h-8"} htmlFor={archivedId}>
+          <input id={archivedId} type="checkbox" className={phone ? "size-5 accent-[var(--kit-primary)]" : "size-5 accent-[var(--accent)]"} checked={archived} onChange={(e) => setArchived(e.target.checked)} />
           {t("tcShowArchived")}
         </label>
       </div>
@@ -136,6 +141,7 @@ export function WorkflowsSection() {
 }
 
 export function SitesSection() {
+  const btn = useToolBtn()
   const { t } = useI18n()
   const line = useToolLine()
   if (line.lan || line.waiting) {
@@ -179,8 +185,10 @@ export function SitesSection() {
 }
 
 export function McpSection() {
+  const btn = useToolBtn()
   const { t } = useI18n()
   const line = useToolLine()
+  const phone = useLayout() === "phone"
   if (line.lan || line.waiting) {
     return (
       <ToolSection id="tools-mcp" title={t("tcMcp")} hint={t("tcMcpHint")}>
@@ -207,7 +215,7 @@ export function McpSection() {
           { label: t("tcServerOff"), build: ([s = ""]) => toolLine.mcpOff(s) },
         ]}
       />
-      <p className="hy-meta">{t("tcMcpComputer")}</p>
+      <p className={phone ? "text-[14px] text-kit-muted-fg" : "hy-meta"}>{t("tcMcpComputer")}</p>
       <HeldCard id={line.heldId} />
     </ToolSection>
   )

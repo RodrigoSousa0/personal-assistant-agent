@@ -5,7 +5,7 @@ import { useResource } from "@/api/useResource"
 import { DataView, Switch } from "@/components/ui"
 import { useI18n, type Key, type T } from "@/i18n"
 import { formatTime } from "@/lib/format"
-import { asError, Done, HeldCard, JobFailed, Panel, Problem, SetupPage, useJob } from "./common"
+import { asError, Done, HeldCard, JobFailed, Panel, Problem, SetupPage, useJob, useOnce } from "./common"
 
 // AD-42: the sites John watches for deadlines. The owner signs in in a window John opens on this
 // computer; John never sees the password. Everything here sits behind the desktop-only gate in
@@ -23,7 +23,7 @@ function statusLine(t: T, site: { state: SiteState; items: number; last_read_at:
 }
 
 function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
-  const { t, zone, language } = useI18n()
+  const { t, zone } = useI18n()
   const id = useId()
   const signIn = useJob<unknown>()
   const read = useJob<{ items: number; state: SiteState }>()
@@ -31,6 +31,7 @@ function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
   const [held, setHeld] = useState<string | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const idle = !signIn.busy && !read.busy
+  const removing = useOnce()
 
   const run = async (start: typeof signIn.start, begin: () => ReturnType<typeof setup.siteRead>) => {
     await start(begin)
@@ -45,14 +46,15 @@ function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
       setError(asError(caught))
     }
   }
-  const remove = async () => {
-    setError(null)
-    try {
-      setHeld((await setup.removeSite(site.id)).confirmation_id)
-    } catch (caught) {
-      setError(asError(caught))
-    }
-  }
+  const remove = () =>
+    removing.run(async () => {
+      setError(null)
+      try {
+        setHeld((await setup.removeSite(site.id)).confirmation_id)
+      } catch (caught) {
+        setError(asError(caught))
+      }
+    })
 
   const result = read.job?.state === "done" ? read.job.result : null
   const needsSignIn = site.state === "signed_out"
@@ -65,13 +67,13 @@ function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
           <span className="hy-meta">{site.host}</span>
           <br />
           <span className="hy-secondary text-ink" data-testid="site-status">
-            {site.approved ? statusLine(t, site, formatTime(site.last_read_at ?? "", zone, language)) : t("browserStatePending")}
+            {site.approved ? statusLine(t, site, formatTime(site.last_read_at ?? "", zone)) : t("browserStatePending")}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            className={`hy-btn min-h-12 md:min-h-10${needsSignIn ? " hy-btn--primary" : ""}`}
+            className={`hy-btn min-h-12 lg:min-h-10${needsSignIn ? " hy-btn--primary" : ""}`}
             aria-label={`${t("browserSignIn")}: ${site.name}`}
             disabled={!site.approved || !idle}
             onClick={() => void run(signIn.start, () => setup.siteSignIn(site.id))}
@@ -80,14 +82,14 @@ function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
           </button>
           <button
             type="button"
-            className="hy-btn min-h-12 md:min-h-10"
+            className="hy-btn min-h-12 lg:min-h-10"
             aria-label={`${t("browserCheck")}: ${site.name}`}
             disabled={!site.approved || !idle}
             onClick={() => void run(read.start, () => setup.siteRead(site.id))}
           >
             {read.busy ? t("browserChecking") : t("browserCheck")}
           </button>
-          <button type="button" className="hy-btn hy-btn--danger min-h-12 md:min-h-10" aria-label={`${t("browserRemove")}: ${site.name}`} onClick={() => void remove()}>
+          <button type="button" className="hy-btn hy-btn--danger min-h-12 lg:min-h-10" aria-label={`${t("browserRemove")}: ${site.name}`} disabled={removing.busy} onClick={() => void remove()}>
             {t("browserRemove")}
           </button>
           <span className="flex min-h-11 items-center gap-3">
@@ -118,6 +120,8 @@ function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
   )
 }
 
+const ASSET_LIMIT = 3
+
 function AddSite() {
   const { t } = useI18n()
   const id = useId()
@@ -126,30 +130,36 @@ function AddSite() {
   const [assets, setAssets] = useState("")
   const [held, setHeld] = useState<{ id: string; host: string } | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
+  const once = useOnce()
   const ready = name.trim() !== "" && host.trim() !== ""
+  // Extra addresses the page loads its scripts and styles from, split on spaces or commas. The route
+  // takes at most three; the rest are named on screen as left out, never dropped silently.
+  const typed = assets.split(/[\s,]+/).filter((a) => a !== "")
+  const assetHosts = typed.slice(0, ASSET_LIMIT)
+  const leftOut = typed.length - assetHosts.length
 
-  const submit = async (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault()
     if (!ready) return
-    setError(null)
-    const address = host.trim()
-    try {
-      // Extra addresses the page loads its scripts and styles from (at most 3), split on spaces or commas.
-      const assetHosts = assets.split(/[\s,]+/).filter((a) => a !== "").slice(0, 3)
-      const answer = await setup.addSite({ name: name.trim(), host: address, family: "course_deadlines", ...(assetHosts.length > 0 ? { asset_hosts: assetHosts } : {}) })
-      setHeld({ id: answer.confirmation_id, host: address })
-      setName("")
-      setHost("")
-      setAssets("")
-    } catch (caught) {
-      setError(asError(caught))
-    }
+    void once.run(async () => {
+      setError(null)
+      const address = host.trim()
+      try {
+        const answer = await setup.addSite({ name: name.trim(), host: address, family: "course_deadlines", ...(assetHosts.length > 0 ? { asset_hosts: assetHosts } : {}) })
+        setHeld({ id: answer.confirmation_id, host: address })
+        setName("")
+        setHost("")
+        setAssets("")
+      } catch (caught) {
+        setError(asError(caught))
+      }
+    })
   }
 
   return (
     <>
       <Panel label={t("browserAdd")}>
-        <form className="hy-stack gap-4" onSubmit={(event) => void submit(event)}>
+        <form className="hy-stack gap-4" onSubmit={submit}>
           <p className="hy-title">{t("browserAdd")}</p>
           <div className="hy-field">
             <label className="hy-field__label" htmlFor={`${id}-name`}>
@@ -189,10 +199,15 @@ function AddSite() {
                 onChange={(event) => setAssets(event.target.value)}
               />
               <p className="hy-meta">{t("browserAssetsHint")}</p>
+              {leftOut > 0 ? (
+                <p className="hy-meta text-warning" role="status" data-testid="assets-left-out">
+                  {t("browserAssetsExtra", { n: leftOut })}
+                </p>
+              ) : null}
             </div>
           </details>
           <p className="hy-meta">{t("browserKind")}</p>
-          <button type="submit" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" disabled={!ready}>
+          <button type="submit" className="hy-btn hy-btn--primary min-h-12 w-fit lg:min-h-10" disabled={!ready || once.busy}>
             {t("browserAddGo")}
           </button>
           <Problem error={error} />

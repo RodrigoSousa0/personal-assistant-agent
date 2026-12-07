@@ -1,9 +1,9 @@
 import { Volume2, VolumeX } from "lucide-react"
 import { useEffect, useState } from "react"
-import { useI18n, type Language, type T } from "@/i18n"
+import { useI18n, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { greetingKey, localHour } from "@/lib/dayTime"
-import { failingSources, needsYou, nextExpiry, taskFor } from "@/lib/today"
+import { failingSources, needsYou, taskFor } from "@/lib/today"
 import { useNow } from "@/lib/useNow"
 import { Tip } from "./ui"
 
@@ -22,28 +22,28 @@ export function spokenToday(t: T, greeting: string, needs: number, titles: strin
 
 const supportsSpeech = () => typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined"
 
-/** An on-device voice for the language, or null. A network voice would send the text away, so it
+/** An on-device English voice, or null. A network voice would send the text away, so it
  * is never used. Voices load late: the list is read again on `voiceschanged`. */
-function useLocalVoice(language: Language): SpeechSynthesisVoice | null {
+function useLocalVoice(): SpeechSynthesisVoice | null {
   const [voice, setVoice] = useState<SpeechSynthesisVoice | null>(null)
   useEffect(() => {
     if (!supportsSpeech()) return
     const synth = window.speechSynthesis
     const pick = () =>
-      setVoice(synth.getVoices?.().find((v) => v.localService && v.lang.toLowerCase().startsWith(language)) ?? null)
+      setVoice(synth.getVoices?.().find((v) => v.localService && v.lang.toLowerCase().startsWith("en")) ?? null)
     pick()
     synth.addEventListener?.("voiceschanged", pick)
     return () => synth.removeEventListener?.("voiceschanged", pick)
-  }, [language])
+  }, [])
   return voice
 }
 
 /** Reads Today aloud with a voice on this device (nothing is sent anywhere). Not drawn where the
  * browser has no speech synthesis or no on-device voice for the language. */
 export function ReadAloud(props: { text: string; square: string }) {
-  const { t, language } = useI18n()
+  const { t } = useI18n()
   const [speaking, setSpeaking] = useState(false)
-  const voice = useLocalVoice(language)
+  const voice = useLocalVoice()
   useEffect(
     () => () => {
       if (supportsSpeech()) window.speechSynthesis?.cancel() // gone only when a test removed it
@@ -82,7 +82,7 @@ export function ReadAloud(props: { text: string; square: string }) {
 export function TodayReadAloud({ square }: { square: string }) {
   const { t, zone } = useI18n()
   const { today, tasks, inbox, sources, confirmations } = useApp()
-  const now = useNow(15_000, nextExpiry(inbox.data)).getTime()
+  const now = useNow(15_000).getTime()
   const needs = needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data), now)
   const due = today.data?.sections.find((s) => s.kind === "due_today")?.items ?? []
   const titles = [
