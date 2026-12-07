@@ -30,6 +30,15 @@ for (const bad of [
   assert.equal(J.parsePairUrl(bad), null, bad);
 }
 
+const ts = 'https://example-pc.tail0000.ts.net/pair#c=ABC123&s=s3cr3t';
+assert.equal(J.parsePairUrl(ts), null); // never opened by the app
+assert.ok(J.isTailscalePairUrl(ts));
+for (const notTs of ['http://example-pc.tail0000.ts.net/pair#c=a&s=b', 'https://ts.net.example.com/pair#c=a&s=b',
+  'https://example-pc.tail0000.ts.net/other#c=a&s=b', 'https://example-pc.tail0000.ts.net/pair#c=a',
+  'http://192.168.1.20:8765/pair#c=a&s=b', 'not a url']) {
+  assert.ok(!J.isTailscalePairUrl(notTs), notTs);
+}
+
 const svc = { port: 8765, ipv4Addresses: ['192.168.1.20', '8.8.8.8'], txtRecord: { v: '1', path: '/' } };
 assert.deepEqual(J.serviceHostPorts(svc), ['192.168.1.20:8765']);
 assert.deepEqual(J.serviceHostPorts({ ...svc, txtRecord: { v: '2', path: '/' } }), []);

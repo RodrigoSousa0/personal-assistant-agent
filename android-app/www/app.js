@@ -85,6 +85,7 @@ function render(found, searching) {
 
 async function search() {
   const found = new Set();
+  const announced = new Set(); // seen by mDNS with the v=1, path=/ TXT, not just a probe answer
   render(found, true);
   const known = await loadKnown();
   const add = (hp) => {
@@ -96,7 +97,10 @@ async function search() {
     try {
       await ZeroConf.close().catch(() => {});
       await ZeroConf.watch({ type: '_john._tcp.', domain: 'local.' }, (res) => {
-        if (res && res.action === 'resolved') John.serviceHostPorts(res.service).forEach(add);
+        if (res && res.action === 'resolved') John.serviceHostPorts(res.service).forEach((hp) => {
+          announced.add(hp);
+          add(hp);
+        });
       });
       await new Promise((r) => setTimeout(r, BROWSE_MS));
     } catch (e) {
@@ -111,11 +115,13 @@ async function search() {
   await Promise.all([browse, ...probes]);
   render(found, false);
 
-  // Auto-open once per app start, only for a John this phone has opened before.
+  // Auto-open once per app start, only for a John this phone opened before AND that announced
+  // itself by mDNS now: any HTTP server at a remembered ip:port on another Wi-Fi is the same
+  // origin as John and could read the stored key, so a probe answer alone waits for a tap.
   const scanning = document.documentElement.classList.contains('scanning');
   if (found.size === 1 && !scanning && !sessionStorage.getItem('autoOpened')) {
     const [hp] = found;
-    if (known.includes(hp)) {
+    if (known.includes(hp) && announced.has(hp)) {
       sessionStorage.setItem('autoOpened', '1');
       go(hp);
     }
@@ -142,6 +148,12 @@ async function scanQr() {
     if (!raw) return;
     await stop();
     const pair = John.parsePairUrl(raw);
+    if (!pair && John.isTailscalePairUrl(raw)) {
+      statusEl.textContent =
+        'This code is for away-from-home access (Tailscale). The app pairs on the same Wi-Fi only: ' +
+        'turn off away access on the computer while pairing, then make a new code.';
+      return;
+    }
     if (!pair) {
       statusEl.textContent = 'That QR code is not a John AI pairing code. Use More → Devices → Pair a phone on the computer.';
       return;
