@@ -1,4 +1,4 @@
-import { Lock, Smartphone, type LucideIcon } from "lucide-react"
+import { Lock, QrCode, Smartphone, type LucideIcon } from "lucide-react"
 import type { ReactNode } from "react"
 import { wasUnpaired } from "@/api/device"
 import { useI18n } from "@/i18n"
@@ -34,9 +34,15 @@ export function AuthCard(props: { icon: LucideIcon; title: string; children: Rea
   )
 }
 
+// `john app`'s sign-in link is taken only on this computer's own address (the app server listens on
+// 127.0.0.1); on any other address, the home network's or the tailnet's, the app is a phone's.
+const THIS_COMPUTER = new Set(["127.0.0.1", "localhost", "[::1]"])
+
 /**
  * The one screen every 401 leads to. There is no form and no password: the sign-in link comes from
- * `john app` on the computer. A phone whose pairing was refused says so, and how to pair again.
+ * `john app` on the computer. A phone whose pairing was refused says so, and how to pair again; a
+ * phone never paired at this address (an app installed before pairing, or opened at the tailnet's
+ * address) says where its code is.
  */
 export function SignedOut() {
   const { t } = useI18n()
@@ -44,6 +50,13 @@ export function SignedOut() {
     return (
       <AuthCard icon={Smartphone} title={t("unpairedTitle")}>
         <p className="hy-secondary text-ink">{t("unpairedBody")}</p>
+      </AuthCard>
+    )
+  }
+  if (!THIS_COMPUTER.has(window.location.hostname)) {
+    return (
+      <AuthCard icon={QrCode} title={t("pairNoCodeTitle")}>
+        <p className="hy-secondary text-ink">{t("pairNoCodeBody")}</p>
       </AuthCard>
     )
   }
