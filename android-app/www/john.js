@@ -45,6 +45,27 @@ function parsePairUrl(text) {
   return { hostPort: hp, url: url.href };
 }
 
+/**
+ * True for John's away-from-home code, `https://<name>.ts.net/pair#c=..&s=..`. The app never opens
+ * it (ts.net is not in allowNavigation); it only lets the page explain why it refuses.
+ */
+function isTailscalePairUrl(text) {
+  let url;
+  try {
+    url = new URL(String(text).trim());
+  } catch {
+    return false;
+  }
+  const params = new URLSearchParams(url.hash.slice(1));
+  return (
+    url.protocol === 'https:' &&
+    url.hostname.endsWith('.ts.net') &&
+    url.pathname === '/pair' &&
+    Boolean(params.get('c')) &&
+    Boolean(params.get('s'))
+  );
+}
+
 /** Addresses ("ip:port") of a resolved `_john._tcp` service that follows the v=1, path=/ contract. */
 function serviceHostPorts(service) {
   if (!service || typeof service !== 'object') return [];
@@ -54,6 +75,6 @@ function serviceHostPorts(service) {
   return (service.ipv4Addresses || []).map((ip) => hostPort(ip, port)).filter(Boolean);
 }
 
-const John = { isPrivateIPv4, hostPort, johnUrl, parsePairUrl, serviceHostPorts };
+const John = { isPrivateIPv4, hostPort, johnUrl, parsePairUrl, isTailscalePairUrl, serviceHostPorts };
 if (typeof module !== 'undefined') module.exports = John;
 else globalThis.John = John;
