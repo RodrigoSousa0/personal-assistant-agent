@@ -63,7 +63,6 @@ import secrets
 import sqlite3
 import sys
 import threading
-from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -105,8 +104,6 @@ CLIENT_UUID = "pa-whatsapp"
 LOG_SCHEMA_VERSIONS = {"probe": "1", "text": "2"}
 CONTROL_QUEUE_MAX = 1000
 LOG_KEEP = timedelta(days=30)  # how long the bridge log keeps metadata rows the adapter passed
-SENT_ID_MEMORY = 1024
-REPLY_MAX_CHARS = 4000
 REF_HEX_CHARS = 32
 SHORT_REF_CHARS = 12
 _MS_THRESHOLD = 10**11  # an epoch above this is milliseconds (seconds stay below until year 5138)
@@ -1162,12 +1159,6 @@ def open_neonize(session_db: Path) -> tuple[Any, EventClasses]:
     return client, classes
 
 
-def _neonize_jid(chat_id: str) -> Any:
-    jid_module = importlib.import_module("neonize.utils.jid")
-    user, _, server = chat_id.partition("@")
-    return jid_module.build_jid(user, server)
-
-
 # --- the bridge ------------------------------------------------------------------------------
 
 
@@ -1180,16 +1171,8 @@ class ControlChat:
     aliases: frozenset[str] = frozenset()
 
 
-@dataclass(frozen=True, slots=True)
-class SentReply:
-    provider_message_id: str
-    chat_id: str
-    connection_id: str
-    sent_at: datetime
-
-
 class NeonizeBridge:
-    """`ChatBridge` over the bridge log, plus the control feed and the reply seam."""
+    """`ChatBridge` over the bridge log, plus the control feed."""
 
     def __init__(
         self,
@@ -1206,9 +1189,7 @@ class NeonizeBridge:
         exclusions: ChatExclusions | None = None,
         chat_names: ChatNames | None = None,
         record_log: bool = True,
-        control_replies_enabled: bool = False,
         clock: Clock | None = None,
-        jid_factory: Callable[[str], Any] | None = None,
     ) -> None:
         if mode is BridgeMode.TEXT and not storage_checked:
             raise PaError(
@@ -1230,16 +1211,11 @@ class NeonizeBridge:
                 )
             self._control = ControlChat(primary, aliases)
             self._control_ids = frozenset({primary}) | aliases
-        elif control_replies_enabled:
-            raise PaError(ErrorCategory.INVALID_INPUT, "replies need a control chat")
         self._clock = clock or SystemClock()
         self._hasher = hasher
         self._connection_id = connection_id
         self._events = events
         self._client = ReadOnlyClient(client)
-        # The raw client is kept only to send to the control chat, and only when enabled.
-        self._reply_client = client if control_replies_enabled else None
-        self._jid_factory = jid_factory or _neonize_jid
         self._log = BridgeLog(log_path(data_dir), self._clock, mode if record_log else None)
         self._exclusions = exclusions
         self._data_dir = data_dir
@@ -1257,10 +1233,8 @@ class NeonizeBridge:
         self._stopped = False
         self._self_chat_seen = False
         self._control_queue: asyncio.Queue[InboundMessage | None] = asyncio.Queue(CONTROL_QUEUE_MAX)
-        self._sent_ids: deque[str] = deque(maxlen=SENT_ID_MEMORY)
         self.control_events_seen = 0
         self.control_dropped = 0
-        self.control_echoes_suppressed = 0
         self.malformed_events = 0
         self.ignored_events = 0
 
@@ -1626,9 +1600,6 @@ class NeonizeBridge:
         control = self._control
         if control is None:
             return
-        if parsed.message_id in self._sent_ids:
-            self.control_echoes_suppressed += 1  # our own reply coming back
-            return
         revision = {LogKind.EDIT: f"edit:{parsed.edit_id}", LogKind.REVOKE: "revoked"}.get(
             parsed.kind, "1"
         )
@@ -1671,43 +1642,6 @@ class NeonizeBridge:
             # Make room: the feed is ending, so the oldest unread message is the one to lose.
             self._control_queue.get_nowait()
             self._control_queue.put_nowait(None)
-
-    # --- the reply seam ----------------------------------------------------------------------
-
-    async def reply_to_control_chat(self, text: str) -> SentReply:
-        """Send `text` to the control chat and nowhere else (the D6 notify path, D3.8).
-
-        Disabled unless the bridge was built with `control_replies_enabled=True`. The recipient
-        is trusted configuration, never an argument. The returned provider ID is remembered so
-        the echo of this message is not treated as a command.
-        """
-        client, control = self._reply_client, self._control
-        if client is None or control is None:
-            raise PaError(ErrorCategory.PERMISSION_DENIED, "control chat replies are not enabled")
-        if not isinstance(text, str) or not text.strip() or len(text) > REPLY_MAX_CHARS:
-            raise PaError(ErrorCategory.INVALID_INPUT, "reply text is empty or too long")
-        if not self.is_connected:
-            raise PaError(ErrorCategory.KNOWN_NOT_SENT, "the session is down; nothing was sent")
-        try:
-            recipient = self._jid_factory(control.chat_id)
-        except Exception:  # the recipient could not be built: nothing was sent
-            raise PaError(
-                ErrorCategory.KNOWN_NOT_SENT, "the recipient could not be built"
-            ) from None
-        try:
-            response = await client.send_message(recipient, text, link_preview=False)
-        except Exception as exc:  # after the call began, the outcome is unknown
-            raise PaError(
-                ErrorCategory.UNKNOWN_AFTER_DISPATCH,
-                f"the send did not return ({type(exc).__name__})",
-            ) from None
-        provider_id = _get(response, "ID")
-        if not isinstance(provider_id, str) or not provider_id:
-            raise PaError(
-                ErrorCategory.UNKNOWN_AFTER_DISPATCH, "the send returned no provider message ID"
-            )
-        self._sent_ids.append(provider_id)
-        return SentReply(provider_id, control.chat_id, self._connection_id, self._clock.now())
 
 
 # --- the live bridge of `john run` -------------------------------------------------------------

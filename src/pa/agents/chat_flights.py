@@ -211,12 +211,6 @@ async def flight_search(
 # --- offers -----------------------------------------------------------------------------------
 
 
-def _money(option: FlightOption) -> str:
-    """`120.00 EUR`: minor units in two decimals, the convention of the prepared notice."""
-    minor = option.price.amount_minor
-    return f"{minor // 100}.{minor % 100:02d} {option.price.currency}"
-
-
 def offer_line(number: int, option: FlightOption) -> str:
     """One typed option: airports, owner-zone times, stops, price and when it was observed. The
     provider is page text, so only letters, digits and spaces of it are kept."""
@@ -225,7 +219,7 @@ def offer_line(number: int, option: FlightOption) -> str:
     return (
         f"{number}. {provider}, {option.departure_airport} to {option.arrival_airport},"
         f" {local_text(option.departure_at)} to {to_owner_local(option.arrival_at):%H:%M},"
-        f" {stops}, {_money(option)}, observed {local_text(option.observed_at)}"
+        f" {stops}, {option.price.display()}, observed {local_text(option.observed_at)}"
     )
 
 

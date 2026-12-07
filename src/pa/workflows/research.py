@@ -360,11 +360,6 @@ def with_research(handoff: SpecialistHandoff, staged: StagedResearch | None) -> 
 # --- the notice lines ------------------------------------------------------------------------
 
 
-def _price(option: FlightOption) -> str:
-    minor = option.price.amount_minor
-    return f"{minor // 100}.{minor % 100:02d} {option.price.currency}"
-
-
 def option_lines(offers: Sequence[FlightOption], language: str | None = None) -> Styled:
     """Up to three typed options for the one prepared notice, with when they were seen.
 
@@ -407,7 +402,7 @@ def option_lines(offers: Sequence[FlightOption], language: str | None = None) ->
         else:
             route = f"{option.departure_airport} \u2192 {option.arrival_airport} \u00b7 "
             builder.add(route).window(option.departure_at, option.arrival_at)
-        builder.add(f" \u00b7 {stops} \u00b7 {_price(option)} \u00b7 {provider}")
+        builder.add(f" \u00b7 {stops} \u00b7 {option.price.display()} \u00b7 {provider}")
     builder.add(f"\n\n{label('seen', language)} ").moment(seen)
     builder.add(f" \u00b7 {label('not_confirmed', language)}")
     return builder.build()

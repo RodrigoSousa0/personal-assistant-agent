@@ -45,7 +45,7 @@ from pa.core.clock import Clock
 from pa.core.ids import RunId, new_id
 from pa.core.models import RunOutcome, RunStatus, TrustedContext
 from pa.core.results import ErrorCategory, Failure, PaError
-from pa.db.retention import MAX_DIGEST_ATTEMPTS, PARTIAL_STAGE, digest_done_sql
+from pa.db.retention import FINAL_STAGE, MAX_DIGEST_ATTEMPTS, PARTIAL_STAGE, digest_done_sql
 from pa.db.runs import EpisodeRepository, RunRepository
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
@@ -109,7 +109,7 @@ class DigestExtraction(BaseModel):
 class DigestOutcome(StrEnum):
     DIGESTED = "digested"  # a call was made and its items were stored (possibly none)
     SKIPPED = "skipped"  # nothing new to read: no call
-    FAILED = "failed"  # recorded as failed; tried again until MAX_DIGEST_ATTEMPTS
+    FAILED = "failed"  # recorded as failed; tried again until MAX_DIGEST_ATTEMPTS unless final
     UNAVAILABLE = "unavailable"  # the model could not be reached: nothing recorded, wait
     NONE = "none"  # no window is waiting
 
@@ -392,9 +392,16 @@ async def digest_window(
         )
         return DigestOutcome.DIGESTED
     except (PaError, UnexpectedModelBehavior, ValidationError, ModelAPIError, TimeoutError) as exc:
-        category = exc.category if isinstance(exc, PaError) else ErrorCategory.VERIFIER_FAILED
+        if isinstance(exc, PaError):
+            category = exc.category
+        elif isinstance(exc, ModelAPIError | TimeoutError):
+            category = ErrorCategory.SOURCE_UNAVAILABLE  # transient: tried again
+        else:
+            category = ErrorCategory.VERIFIER_FAILED
         # Only the kind of fault is logged and recorded: a message may quote the chat.
         _LOG.warning("chat digest failed at %s (%s)", stage, type(exc).__name__)
+        if category is ErrorCategory.VERIFIER_FAILED:
+            stage = FINAL_STAGE + stage  # rejected answer: never re-prompt the same input
         status = (
             RunStatus.BUDGET_EXHAUSTED
             if category is ErrorCategory.BUDGET_EXHAUSTED

@@ -189,6 +189,9 @@ MAX_DIGEST_ATTEMPTS = 3
 # but records this prefix as its stage. It does not count as digested: the messages that never
 # reached the model keep their text.
 PARTIAL_STAGE = "partial:"
+# A failed digest run whose answer the model gave but code rejected (invalid JSON, failed
+# validation) is final: the same unchanged prompt is never sent again (AGENTS.md).
+FINAL_STAGE = "final:"
 _VERSION = re.compile(r"[A-Za-z0-9._-]{1,80}")
 
 
@@ -204,6 +207,8 @@ def digest_done_sql(window: str, version: str) -> str:
     return (
         f"(EXISTS (SELECT 1 {runs} AND d.status = 'completed'"
         f" AND COALESCE(d.failure_stage, '') NOT LIKE '{PARTIAL_STAGE}%')"
+        f" OR EXISTS (SELECT 1 {runs} AND d.status = 'failed'"
+        f" AND COALESCE(d.failure_stage, '') LIKE '{FINAL_STAGE}%')"
         f" OR (SELECT COUNT(*) {runs} AND d.status IN ('failed', 'budget_exhausted'))"
         f" >= {MAX_DIGEST_ATTEMPTS})"
     )

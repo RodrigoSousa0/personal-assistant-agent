@@ -750,3 +750,11 @@ def test_only_reminders_name_an_obligation_revision() -> None:
         created_at=T0,
     )
     assert reminder.obligation_revision == 1
+
+
+@pytest.mark.parametrize(
+    ("minor", "currency", "text"),
+    [(12345, "EUR", "123.45 EUR"), (5, "EUR", "0.05 EUR"), (12000, "JPY", "12000 JPY")],
+)
+def test_money_display_follows_the_currency_scale(minor: int, currency: str, text: str) -> None:
+    assert Money(amount_minor=minor, currency=currency).display() == text
