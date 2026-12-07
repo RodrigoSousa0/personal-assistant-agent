@@ -10,15 +10,18 @@ WebView, so pairing, signing and everything after work exactly as in the phone's
    `path=/`) and keeps only resolved IPv4 addresses in 10/8, 172.16/12 and 192.168/16. It also
    checks every John address this phone opened before, so it still works when the Wi-Fi blocks
    multicast.
-2. **One John found:** "John AI found on this Wi-Fi" with an Open button. It opens on its own only when
+2. **A John this phone has not opened before** gets a Pair with QR button, not Open: John keeps the
+   phone's device key in the WebView's storage for that exact address, so a new address has no key
+   and would only show John's unpaired page.
+3. **One John found:** "John AI found on this Wi-Fi" with an Open button. It opens on its own only when
    this phone opened that John before and John announced itself by mDNS just now (once per app
    start, so Back does not bounce you into John again). An address that only answered the
    remembered-address check is listed and waits for a tap.
-3. **Pair with QR:** scans the QR code from More → Devices → Pair a phone in the app's camera view.
+4. **Pair with QR:** scans the QR code from More → Devices → Pair a phone in the app's camera view.
    Only a code of the exact form `http://<private-ip>:<port>/pair#c=…&s=…` is accepted; anything
    else gets a plain message. An away-from-home (Tailscale, `https://….ts.net`) code gets its own
    message: turn off away access on the computer while pairing. The address is remembered and John's pairing page opens.
-4. **Nothing found:** says so, with Retry and Pair with QR.
+5. **Nothing found:** says so, with Retry and Pair with QR.
 
 Back from John's first page returns to this start page (Android's Back walks the WebView history).
 
