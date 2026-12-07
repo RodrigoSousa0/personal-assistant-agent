@@ -2614,6 +2614,62 @@ def test_a_failed_write_prints_a_fixed_sentence_and_never_the_code(
     assert code == 1 and len(lines) == 1 and "zqsecret" not in lines[0]
 
 
+def test_app_json_prints_the_link_and_never_opens_a_window(tmp_path: Path, rig: Rig) -> None:
+    opened: list[str] = []
+
+    def opener(url: str) -> bool:
+        opened.append(url)
+        return True
+
+    code, lines = run_command(
+        tmp_path, rig.w.clock, args=app_args(no_open=False, json=True), open_window=opener
+    )
+
+    (line,) = lines
+    doc = json.loads(line)
+    secret = doc["url"].split("#login=")[1]
+    assert code == 0 and not opened
+    assert doc == {
+        "schema": 1,
+        "url": f"http://127.0.0.1:51999/#login={secret}",
+        "expires_in_seconds": 120,
+    }
+    assert line.count(secret) == 1
+
+
+def test_app_json_reports_not_running(tmp_path: Path, rig: Rig) -> None:
+    code, lines = run_command(
+        tmp_path, rig.w.clock, args=app_args(json=True), held=lambda _: False, listening=False
+    )
+
+    assert code == 1 and [json.loads(x) for x in lines] == [{"schema": 1, "error": "not_running"}]
+
+
+def test_app_json_reports_app_off(tmp_path: Path, rig: Rig) -> None:
+    code, lines = run_command(
+        tmp_path,
+        rig.w.clock,
+        args=app_args(json=True),
+        settings=app_settings(tmp_path, app_enabled=False),
+        listening=False,
+    )
+
+    assert code == 1 and [json.loads(x) for x in lines] == [{"schema": 1, "error": "app_off"}]
+
+
+def test_app_json_reports_write_failed(
+    tmp_path: Path, rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(self: LoginCodes) -> str:
+        raise OSError("disk full: zqsecret-code")
+
+    monkeypatch.setattr(LoginCodes, "mint", broken)
+    code, lines = run_command(tmp_path, rig.w.clock, args=app_args(json=True))
+
+    assert code == 1 and [json.loads(x) for x in lines] == [{"schema": 1, "error": "write_failed"}]
+    assert "zqsecret" not in lines[0]
+
+
 def test_edge_comes_from_its_standard_folder_only_and_gets_the_link_as_one_argument(
     tmp_path: Path, rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
