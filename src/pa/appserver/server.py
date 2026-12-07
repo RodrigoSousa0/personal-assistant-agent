@@ -69,6 +69,7 @@ from pa.appserver.auth import (
 from pa.appserver.chat import ChatDeps
 from pa.appserver.confirm import ConfirmDeps
 from pa.appserver.devices import PAIR_PATH, SIGNED_HEADERS, Devices, device_routes
+from pa.appserver.discovery import Announcer
 from pa.appserver.files import (
     HOST,
     RFC1918,
@@ -654,6 +655,7 @@ class LanListener:
         pick: Callable[[], str | None] | None = None,
         report: Callable[[str | None], None] = lambda _detail: None,
         stopped: Callable[[], None] = lambda: None,
+        announcer: Announcer | None = None,
     ) -> None:
         self.port = port
         self.address: str | None = None
@@ -667,6 +669,8 @@ class LanListener:
         self._close_at: tuple[datetime, Devices] | None = None
         self._move_to: str | None = None
         self._changed: anyio.Event | None = None
+        self._announcer = announcer
+        self._bound: anyio.Event | None = None
 
     def _kick(self) -> None:
         if self._changed is not None:
@@ -713,6 +717,8 @@ class LanListener:
         if detail is None:
             self.started_at = self._clock.now()
             log_activity("app", "lan_listening")
+            if self._bound is not None:
+                self._bound.set()
         else:
             self._wanted = False  # a taken port or a dead server: not retried until asked again
             log_activity("app", "lan_not_listening")
@@ -746,6 +752,20 @@ class LanListener:
                 await self._until_changed(stop, None)
                 continue
             server_stop = anyio.Event()
+            bound = self._bound = anyio.Event()
+            address = self.address
+
+            async def announce(bound: anyio.Event, address: str, server_stop: anyio.Event) -> None:
+                # Announce once the socket is bound; withdraw when this server stops or moves.
+                if self._announcer is None:
+                    return
+                await bound.wait()
+                try:
+                    await self._announcer.announce(address, self.port)
+                    await server_stop.wait()
+                finally:
+                    with anyio.CancelScope(shield=True):
+                        await self._announcer.withdraw()
 
             async def watch(server_stop: anyio.Event) -> None:
                 while self._wanted and self._move_to is None and not stop.is_set():
@@ -758,6 +778,7 @@ class LanListener:
 
             async with anyio.create_task_group() as tg:
                 tg.start_soon(watch, server_stop)
+                tg.start_soon(announce, bound, address, server_stop)
                 await serve_app(
                     app,
                     port=self.port,

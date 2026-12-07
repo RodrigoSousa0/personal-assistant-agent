@@ -880,6 +880,7 @@ if TYPE_CHECKING:
     from pa.appserver.chat import ChatDeps, InterfaceConnection
     from pa.appserver.confirm import ConfirmDeps
     from pa.appserver.devices import Devices
+    from pa.appserver.discovery import Announcer
     from pa.appserver.remote import RemoteControl
     from pa.appserver.server import LanListener
     from pa.appserver.setup import Jobs, SetupDeps
@@ -1859,6 +1860,8 @@ class Supervisor:
                 shutdown_grace_s=s.run_shutdown_grace_s,
                 report=self._lan_report,
                 stopped=lambda: self._lan_address_changed(None),
+                # Fixture runs never multicast.
+                announcer=None if s.mode is RuntimeMode.FIXTURE else Announcer(),
             )
         self._lan = (lan, devices)
         remote_port = s.app_remote_port or s.app_port + 1

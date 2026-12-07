@@ -53,6 +53,7 @@ the Odysseus source adaptation on 23 October 2026; its original license remains 
 | [prompt_toolkit](https://pypi.org/project/prompt-toolkit/) 3.0.53 | BSD-3-Clause | Interactive `john` session on Windows and POSIX (`src/pa/cli/`): line editing, slash-command completion, history and the bottom toolbar; imported only by the interactive session and menus; added by D11.9c |
 | [wcwidth](https://pypi.org/project/wcwidth/) (prompt_toolkit dependency) | MIT | Terminal cell width of characters, used by prompt_toolkit; not imported by this project; added by D11.9c |
 | [starlette](https://pypi.org/project/starlette/) 1.9 | BSD-3-Clause | The John AI app's local server (`src/pa/appserver/`, AD-36); already present through FastMCP, made direct by APP-0; approved by Rodrigo 24 Nov 2026 |
+| [zeroconf](https://pypi.org/project/zeroconf/) 0.154 (with its dependency `ifaddr`, MIT) | LGPL-2.1-or-later | Announces the phone listener on the local Wi-Fi as `_john._tcp.local.` (mDNS/DNS-SD, `src/pa/appserver/discovery.py`) so the Android app finds the PC; used unmodified as a dynamically imported library; announcing is best effort and off in fixture runs |
 | [uvicorn](https://pypi.org/project/uvicorn/) 0.54 | BSD-3-Clause | Runs the app server inside `john run` (AD-36); already present through FastMCP, made direct by APP-0; approved by Rodrigo 24 Nov 2026 |
 
 ## The John AI app (`app/`, built into `src/pa/appserver/static/`, AD-36)

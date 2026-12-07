@@ -28,6 +28,7 @@ dependencies = [
     "starlette>=1.9,<2",
     "tzdata>=2026.1",                        # Windows has no IANA time-zone database
     "uvicorn>=0.54,<1",
+    "zeroconf>=0.154.0",
 ]
 
 [project.scripts]
