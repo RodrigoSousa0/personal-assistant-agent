@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
-import { beforeEach, describe, expect, test } from "vitest"
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { me, resetSetupFixtures, setupHeld } from "@/api/fixtures"
 import { setupTiming } from "@/api/setup"
 import { mockApi, ok, posts, renderApp, type Call } from "@/test/helpers"
@@ -13,6 +13,10 @@ const KEY = "sk-test-not-a-real-key-0123456789" // pragma: allowlist secret
 const held = { "/confirmations": () => ok({ schema: 1, items: [...setupHeld] }) }
 
 const setupCalls = (calls: Call[]) => calls.filter((c) => c.path.startsWith("/setup"))
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 beforeEach(() => {
   resetSetupFixtures()
@@ -335,6 +339,21 @@ describe("the other confirmed routes open the card with one plain sentence", () 
     fireEvent.click(await screen.findByRole("button", { name: "Update to 1.2.0" }))
     expect(await screen.findByTestId("confirmation-card")).toHaveTextContent("Update John AI from 1.1.0 to 1.2.0")
     expect(screen.getByTestId("held-what")).toHaveTextContent("downloads the new version")
+  })
+
+  test("Update reads the check once and again only on Check again, never on the poll interval", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval"] }) // the 5 s poll is fake; waitFor keeps real timers
+    const { calls } = mockApi(held)
+    renderApp("#/more/setup/update")
+    await screen.findByRole("button", { name: "Update to 1.2.0" })
+    const reads = () => calls.filter((c) => c.path === "/setup/update" && c.method === "GET").length
+    expect(reads()).toBe(1)
+    act(() => {
+      vi.advanceTimersByTime(30_000)
+    })
+    expect(reads()).toBe(1)
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }))
+    await waitFor(() => expect(reads()).toBe(2))
   })
 
   test("Add a program: the card shows the exact command; its secret variable is a write-only field", async () => {

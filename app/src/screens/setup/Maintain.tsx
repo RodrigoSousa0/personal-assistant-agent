@@ -228,7 +228,7 @@ export function ServiceSetup() {
  */
 export function UpdateSetup() {
   const { t } = useI18n()
-  const resource = useResource<UpdateState>("/setup/update")
+  const resource = useResource<UpdateState>("/setup/update", false)
   const [held, setHeld] = useState<string | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const update = async () => {
@@ -257,6 +257,9 @@ export function UpdateSetup() {
             ) : (
               <Done>{t("setupUpToDate")}</Done>
             )}
+            <button type="button" className="hy-btn min-h-12 w-fit md:min-h-10" onClick={resource.retry}>
+              {t("setupUpdateCheck")}
+            </button>
             <Problem error={error} />
           </Panel>
         )}

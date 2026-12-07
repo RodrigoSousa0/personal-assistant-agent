@@ -209,6 +209,11 @@ _ERRORS: dict[str, tuple[str, str, str | None]] = {
         "Wait until the setup job finishes, then restart John AI.",
         "job_running",
     ),
+    "restart_after_update": (
+        "permission_denied",
+        "John AI was updated. Close it and run john run again to use the new version.",
+        "setup_failed",
+    ),
     "pairing_replace": (
         "permission_denied",
         "John AI is paired with another Telegram account. Replace it in the terminal.",

@@ -795,6 +795,10 @@ def setup_routes(
 
     gate = SetupGate(sessions, rates, blocking, d.clock)
     desktop, posted, call = gate.desktop, gate.posted, gate.call
+    # An update replaces the files on disk; this process keeps the old modules, so it must not
+    # restart itself in place afterwards. `last_check` answers while the update's git runs.
+    updated = [False]
+    last_check: list[dict[str, object]] = []
 
     def start_job(owner: str, kind: str, work: Work) -> Response:
         started = d.jobs.start(owner, kind, work)
@@ -1157,6 +1161,8 @@ def setup_routes(
         started = await posted(request)
         if isinstance(started, Response):
             return started
+        if updated[0]:
+            return error_response(409, "restart_after_update")
         if not confirmable:
             return error_response(503, "no_confirmations")
         preview = [
@@ -1167,6 +1173,8 @@ def setup_routes(
         ]
 
         def apply() -> str:
+            if updated[0]:
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "john was updated")
             if d.jobs.running():  # one started after the preview: taken, but not made
                 raise PaError(ErrorCategory.PERMISSION_DENIED, "a setup job is running")
             ports.restart()
@@ -1277,10 +1285,21 @@ def setup_routes(
         found = desktop(request)
         if isinstance(found, Response):
             return found
-        result = await call(ports.update_check)
-        if isinstance(result, Response):
-            return result
+        if "update" in d.jobs.running():  # a second git beside the update's fetch can lock it
+            if not last_check:
+                return error_response(409, "job_running")
+            result = last_check[0]
+        else:
+            result = await call(ports.update_check)
+            if isinstance(result, Response):
+                return result
+            last_check[:] = [result]
         return _ok({"current": result.get("current"), "available": result.get("available")})
+
+    def applied(result: dict[str, object]) -> dict[str, object]:
+        if result.get("updated"):
+            updated[0] = True
+        return result
 
     async def update(request: Request) -> Response:
         started = await posted(request)
@@ -1295,7 +1314,10 @@ def setup_routes(
         if not plan.get("ok", True) or not plan.get("available"):
             return error_response(409, "setup_failed")  # refused, or nothing newer to install
         job_id = d.jobs.reserve(
-            owner, "update", lambda out: ports.update_apply(out.line), d.clock.now() + HOLD_TTL
+            owner,
+            "update",
+            lambda out: applied(ports.update_apply(out.line)),
+            d.clock.now() + HOLD_TTL,
         )
         if job_id is None:
             return error_response(409, "job_running")
