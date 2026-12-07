@@ -379,7 +379,7 @@ export function TaskDetail({ id }: { id: string }) {
   }, [])
   return (
     <div className="hy-stack w-full max-w-[680px] gap-4" data-testid="task-detail">
-      <a href={hrefFor("tasks")} className="hy-btn hy-btn--ghost min-h-12 w-fit -ml-2 px-2 md:min-h-9">
+      <a href={hrefFor("tasks")} className="hy-btn hy-btn--ghost jc-back min-h-12 w-fit -ml-2 px-2 md:min-h-9">
         <ArrowLeft aria-hidden="true" />
         {t("tasks")}
       </a>

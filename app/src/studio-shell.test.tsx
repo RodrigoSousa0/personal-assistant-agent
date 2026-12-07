@@ -30,7 +30,7 @@ describe("shell and header", () => {
       "Switch theme",
     ])
     expect(screen.queryByRole("button", { name: /bell|remind|notification/i })).toBeNull()
-    expect(shell).toHaveClass("w-full", "max-w-full", "overflow-x-hidden")
+    expect(shell).toHaveClass("w-full", "max-w-full", "overflow-x-clip")
     // Tap targets of 48px on a phone.
     for (const button of within(tools).getAllByRole("button")) expect(button.className).toMatch(/min-h-12|size-12/)
   })
