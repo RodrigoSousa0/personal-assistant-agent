@@ -25,6 +25,21 @@ WebView, so pairing, signing and everything after work exactly as in the phone's
 
 Back from John's first page returns to this start page (Android's Back walks the WebView history).
 
+## Install from a release (phone)
+
+A release tag `v<version>` attaches a signed `john-ai.apk` and `john-ai.apk.sha256` to the GitHub
+release. On the computer, More → Devices shows a "Get the Android app" card with a QR code for
+`https://github.com/RodrigoSousa0/personal-assistant-agent/releases/latest/download/john-ai.apk`.
+
+1. On the phone, sign in to GitHub with an account that can see this project.
+2. Scan this code, download john-ai.apk and let Chrome install apps when Android asks.
+3. Open John AI on the phone and tap Pair with QR.
+
+The repository is private, so the download only works on a phone whose browser is signed in to
+GitHub with access to it. To check the file, compare its SHA-256 with `john-ai.apk.sha256` from the
+same release. A newer release installs over the old app (same key, higher version code), and the
+version code is `MAJOR*10000 + MINOR*100 + PATCH` from the tag.
+
 ## Build
 
 Needs Node 24 with npm, the Android SDK (`ANDROID_HOME`) and JDK 21.
@@ -40,6 +55,44 @@ $env:JAVA_HOME = "<path to JDK 21>"
 ```
 
 The APK is `android-app/android/app/build/outputs/apk/debug/app-debug.apk` (not committed).
+
+## Release signing (owner, once)
+
+The release job (`.github/workflows/release.yml`, job `android`) signs the APK with a key kept in
+repository secrets. When one is missing, the job fails with one line pointing here; the Python
+release is still published.
+
+1. Create the key (PKCS12, keytool's default) and pick a password when keytool asks:
+
+   ```powershell
+   keytool -genkeypair -v -keystore john-release.jks -alias john -keyalg RSA -keysize 4096 -validity 10000
+   ```
+
+2. Store the keystore as a secret. Pipe the value in; never pass it as an argument:
+
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("john-release.jks")) | gh secret set ANDROID_KEYSTORE_BASE64
+   ```
+
+3. Add the other three, typing each value at the prompt (never on the command line):
+
+   ```powershell
+   gh secret set ANDROID_KEYSTORE_PASSWORD
+   gh secret set ANDROID_KEY_ALIAS      # type john
+   gh secret set ANDROID_KEY_PASSWORD
+   ```
+
+The four repository secrets are `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. PKCS12 keeps one password for the store and the key,
+so `ANDROID_KEY_PASSWORD` must hold the same value as `ANDROID_KEYSTORE_PASSWORD`; a different value
+makes the build fail at signing.
+
+Back up the keystore and its passwords: losing them means every phone uninstalls before it can
+update. Never commit it (`*.jks` and `*.keystore` are git-ignored in `android/.gitignore`).
+
+R8 shrinking stays on for release builds. Check the first release APK on a phone: the app finds
+John, scans a QR and opens John. If a plugin fails, turn `minifyEnabled` off in
+`android/app/build.gradle`.
 
 ## Install
 
