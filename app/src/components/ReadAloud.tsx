@@ -3,7 +3,7 @@ import { useEffect, useState } from "react"
 import { useI18n, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { greetingKey, localHour } from "@/lib/dayTime"
-import { failingSources, needsYou, nextExpiry, taskFor } from "@/lib/today"
+import { failingSources, needsYou, taskFor } from "@/lib/today"
 import { useNow } from "@/lib/useNow"
 import { Tip } from "./ui"
 
@@ -82,7 +82,7 @@ export function ReadAloud(props: { text: string; square: string }) {
 export function TodayReadAloud({ square }: { square: string }) {
   const { t, zone } = useI18n()
   const { today, tasks, inbox, sources, confirmations } = useApp()
-  const now = useNow(15_000, nextExpiry(inbox.data)).getTime()
+  const now = useNow(15_000).getTime()
   const needs = needsYou(inbox.data, tasks.data, confirmations.data, failingSources(sources.data, today.data), now)
   const due = today.data?.sections.find((s) => s.kind === "due_today")?.items ?? []
   const titles = [
