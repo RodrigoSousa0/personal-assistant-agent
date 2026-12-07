@@ -1004,15 +1004,18 @@ def dispatch_approved(
     as refused with a typed reason, and never retried silently on a later pass. An approval is
     skipped when its obligation has since been cancelled, closed or revised. Blocking: call it
     from a worker thread."""
-    if store.recovery.is_recovering() or not adapters:
+    if store.recovery.is_recovering():
         return DispatchReport()
+    stranded_closed = _close_stranded(ctx, store, clock, settled)
+    if not adapters:
+        return DispatchReport(closed=stranded_closed)
     with store.db.reader() as conn:
         rows = conn.execute(
             "SELECT action_id, capability, obligation_id, obligation_revision FROM actions"
             " WHERE owner_id = ? AND state = ? ORDER BY rowid",
             (ctx.owner_id, ActionState.READY.value),
         ).fetchall()
-    counts = {"confirmed": 0, "unresolved": 0, "refused": 0, "closed": 0}
+    counts = {"confirmed": 0, "unresolved": 0, "refused": 0, "closed": stranded_closed}
     expired: list[str] = []
     outbox = Outbox(store)
     service = ObligationService(store)
@@ -1046,6 +1049,48 @@ def dispatch_approved(
         ):
             counts["closed"] += 1
     return DispatchReport(**counts, expired=tuple(expired))
+
+
+_STRANDED_CLOSE_LIMIT = 50
+
+
+def _close_stranded(ctx: TrustedContext, store: Store, clock: Clock, settled: set[str]) -> int:
+    """Close the tasks a confirmed action left open: the process stopped between the Outbox's
+    commit of `confirmed` and the close, or the close hit a busy database. Nothing else retries
+    it, so the task would stay active and keep reminding. Rows are read outside any write
+    transaction; a row that finished its check (closed or refused for a typed reason) is not
+    asked again in this process."""
+    with store.db.reader() as conn:
+        rows = conn.execute(
+            "SELECT a.action_id FROM actions a JOIN obligations o"
+            " ON o.owner_id = a.owner_id AND o.obligation_id = a.obligation_id"
+            " WHERE a.owner_id = ? AND a.state = ? AND o.state IN (?, ?, ?, ?)"
+            " AND o.revision = a.obligation_revision AND EXISTS (SELECT 1 FROM action_receipts r"
+            " WHERE r.owner_id = a.owner_id AND r.action_id = a.action_id AND r.phase = ?)"
+            " ORDER BY a.rowid LIMIT ?",
+            (
+                ctx.owner_id,
+                ActionState.CONFIRMED.value,
+                ObligationState.ACTIVE.value,
+                ObligationState.WAITING_USER.value,
+                ObligationState.WAITING_EXTERNAL.value,
+                ObligationState.BLOCKED.value,
+                ReceiptPhase.DOMAIN_COMPLETED.value,
+                _STRANDED_CLOSE_LIMIT,
+            ),
+        ).fetchall()
+    closed = 0
+    for row in rows:
+        key = f"close:{row['action_id']}"
+        if key in settled:
+            continue
+        try:
+            done = close_obligation_on_tap(ctx, store, ActionId(str(row["action_id"])), clock.now())
+        except PaError:
+            continue  # busy or transient: the next pass looks again
+        settled.add(key)
+        closed += done
+    return closed
 
 
 def close_obligation_on_tap(
