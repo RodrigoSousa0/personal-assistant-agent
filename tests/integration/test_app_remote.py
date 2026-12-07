@@ -8,6 +8,7 @@ on another loopback port: a `TestClient` whose base URL carries the remote port 
 from __future__ import annotations
 
 import json
+import struct
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -374,6 +375,34 @@ def test_the_pairing_code_names_the_tailnet_address_while_remote_is_on(rrig: RRi
     rrig.turn_on()
     away = rrig.prig.desk().post("/api/v1/devices/pairing").json()["url"]
     assert away.startswith(f"https://{NAME}/pair#c=")
+
+
+def test_the_phone_listeners_serve_what_chrome_needs_to_install_the_app(rrig: RRig) -> None:
+    """Chrome installs from the page a QR code opens when it finds a manifest with a name, a
+    standalone display, a start URL in scope and real 192 and 512 PNG icons; since Chrome 108 on
+    Android no service worker is needed. Both phone listeners serve all of it before pairing, with
+    no token. Only the tailnet one is HTTPS, the secure context installing needs; on the home
+    network's plain HTTP the same files give the home-screen shortcut its name and icon."""
+    rrig.turn_on()
+    rrig.prig.lan.open()
+    for client in (rrig.remote_client(), rrig.prig.lan_client()):
+        assert 'rel="manifest" href="/manifest.webmanifest"' in client.get("/pair").text
+        response = client.get("/manifest.webmanifest")
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "application/manifest+json"
+        manifest = response.json()
+        assert manifest["name"] and manifest["display"] == "standalone"
+        assert manifest.get("prefer_related_applications") is not True
+        assert manifest["scope"] == "/" and manifest["start_url"].startswith("/")
+        sizes: set[str] = set()
+        for icon in (i for i in manifest["icons"] if i["type"] == "image/png"):
+            served = client.get(icon["src"])
+            assert served.status_code == 200 and served.headers["content-type"] == "image/png"
+            assert served.content[:8] == b"\x89PNG\r\n\x1a\n"
+            width, height = struct.unpack(">II", served.content[16:24])  # the IHDR chunk
+            assert icon["sizes"] == f"{width}x{height}", icon["src"]
+            sizes.add(icon["sizes"])
+        assert {"192x192", "512x512"} <= sizes
 
 
 def test_a_phone_paired_over_the_tailnet_reads_and_signs_writes(rrig: RRig) -> None:
