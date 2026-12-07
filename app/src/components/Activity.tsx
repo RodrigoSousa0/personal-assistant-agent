@@ -151,7 +151,7 @@ export function ActivityList({ data, compact = false }: { data: Agents; compact?
     )
   return (
     <div className="hy-stack gap-0">
-      <p className={`hy-secondary pb-3 ${compact ? "px-4" : "px-4 md:px-5"}`} data-testid="privacy-line">
+      <p className={`hy-secondary pt-3 pb-3 ${compact ? "px-4" : "px-4 md:px-5"}`} data-testid="privacy-line">
         {privacy}
       </p>
       {data.roles.length > 0 ? (

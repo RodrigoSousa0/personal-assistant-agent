@@ -5,7 +5,7 @@ import { exportMemory, setup, type ServiceState, type SetupSettings, type Update
 import { useResource } from "@/api/useResource"
 import { Badge, DataView, Text } from "@/components/ui"
 import { useI18n } from "@/i18n"
-import { asError, Done, HeldCard, JobFailed, Panel, Problem, SetupPage, useJob } from "./common"
+import { asError, Done, HeldCard, JobFailed, Panel, Problem, SetupPage, useJob, useOnce } from "./common"
 
 const AIRPORT = /^[A-Z]{3}$/
 
@@ -17,23 +17,26 @@ function SettingsForm({ data }: { data: SetupSettings }) {
   const [error, setError] = useState<ApiError | null>(null)
   const code = airport.trim().toUpperCase()
   const valid = AIRPORT.test(code)
+  const once = useOnce()
 
-  const submit = async (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault()
     if (!valid) return
-    setSaved(false)
-    setError(null)
-    try {
-      await setup.saveSettings({ home_airport: code })
-      setSaved(true)
-    } catch (caught) {
-      setError(asError(caught))
-    }
+    void once.run(async () => {
+      setSaved(false)
+      setError(null)
+      try {
+        await setup.saveSettings({ home_airport: code })
+        setSaved(true)
+      } catch (caught) {
+        setError(asError(caught))
+      }
+    })
   }
 
   return (
     <Panel label={t("setupSettings")}>
-      <form className="hy-stack gap-4" onSubmit={(event) => void submit(event)}>
+      <form className="hy-stack gap-4" onSubmit={submit}>
         <div className="hy-field">
           <label className="hy-field__label" htmlFor={`${id}-air`}>
             {t("setupAirport")}
@@ -58,7 +61,7 @@ function SettingsForm({ data }: { data: SetupSettings }) {
           {code !== "" && !valid ? <p className="hy-field__error">{t("setupAirportInvalid")}</p> : null}
         </div>
         <Problem error={error} />
-        <button type="submit" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" disabled={!valid}>
+        <button type="submit" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" disabled={!valid || once.busy}>
           {t("setupSave")}
         </button>
         {saved ? <Done>{t("setupSaved")}</Done> : null}
@@ -92,7 +95,7 @@ export function DoctorSetup() {
           {run.busy ? t("setupChecking") : t("setupDoctorRun")}
         </button>
         {checks.length > 0 ? (
-          <ul className="hy-list overflow-clip rounded-lg border border-line" aria-label={t("setupDoctorResults")}>
+          <ul className="hy-list overflow-clip border border-line" aria-label={t("setupDoctorResults")}>
             {checks.map((check) => (
               <li key={check.name} className="hy-list__row items-start px-3">
                 <span className={`hy-list__icon${check.ok ? "" : " hy-list__icon--warning"}`} aria-hidden="true">
@@ -188,14 +191,16 @@ export function ServiceSetup() {
   const resource = useResource<ServiceState>("/setup/service")
   const [held, setHeld] = useState<{ id: string; action: "install" | "uninstall" } | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
-  const change = async (action: "install" | "uninstall") => {
-    setError(null)
-    try {
-      setHeld({ id: (await setup.service(action)).confirmation_id, action })
-    } catch (caught) {
-      setError(asError(caught))
-    }
-  }
+  const once = useOnce()
+  const change = (action: "install" | "uninstall") =>
+    once.run(async () => {
+      setError(null)
+      try {
+        setHeld({ id: (await setup.service(action)).confirmation_id, action })
+      } catch (caught) {
+        setError(asError(caught))
+      }
+    })
   return (
     <SetupPage title={t("setupService")} hint={t("setupServiceHint")}>
       <DataView resource={resource}>
@@ -208,6 +213,7 @@ export function ServiceSetup() {
             <button
               type="button"
               className={`hy-btn min-h-12 w-fit md:min-h-10 ${data.installed ? "hy-btn--danger" : "hy-btn--primary"}`}
+              disabled={once.busy}
               onClick={() => void change(data.installed ? "uninstall" : "install")}
             >
               {data.installed ? t("setupServiceUninstall") : t("setupServiceInstall")}
@@ -231,14 +237,16 @@ export function UpdateSetup() {
   const resource = useResource<UpdateState>("/setup/update", null)
   const [held, setHeld] = useState<string | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
-  const update = async () => {
-    setError(null)
-    try {
-      setHeld((await setup.update()).confirmation_id)
-    } catch (caught) {
-      setError(asError(caught))
-    }
-  }
+  const once = useOnce()
+  const update = () =>
+    once.run(async () => {
+      setError(null)
+      try {
+        setHeld((await setup.update()).confirmation_id)
+      } catch (caught) {
+        setError(asError(caught))
+      }
+    })
   return (
     <SetupPage title={t("setupUpdate")} hint={t("setupUpdateHint")}>
       <DataView resource={resource}>
@@ -251,7 +259,7 @@ export function UpdateSetup() {
               <dd>{data.available ?? t("setupUpdateNone")}</dd>
             </dl>
             {data.available ? (
-              <button type="button" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" onClick={() => void update()}>
+              <button type="button" className="hy-btn hy-btn--primary min-h-12 w-fit md:min-h-10" disabled={once.busy} onClick={() => void update()}>
                 {t("setupUpdateRun", { version: data.available })}
               </button>
             ) : (

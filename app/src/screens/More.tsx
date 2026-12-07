@@ -55,8 +55,13 @@ const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
 
 function Back() {
   const { t } = useI18n()
+  // A phone keeps .jc-back only for its place in the app bar; the look is the kit's, not a desktop button.
+  const phone = useLayout() === "phone"
+  const look = phone
+    ? "jc-back inline-flex h-11 items-center gap-1 rounded-kit-md outline-none focus-visible:ring-2 focus-visible:ring-kit-ring"
+    : "hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10"
   return (
-    <a href={hrefFor("more")} className="hy-btn hy-btn--ghost jc-back -ml-2 min-h-12 w-fit px-2 md:min-h-10">
+    <a href={hrefFor("more")} className={look}>
       <ArrowLeft aria-hidden="true" />
       {t("more")}
     </a>
@@ -162,7 +167,7 @@ function MoreIndex() {
   }
   return (
     <>
-      <nav className="hy-glass hy-glass--card hy-cells max-w-2xl" aria-label={t("moreTitle")}>
+      <nav className="hy-glass hy-glass--card hy-cells max-w-3xl" aria-label={t("moreTitle")}>
         {ordered.map(({ sub, title, hint, icon: Icon }) => {
           const todo = sub === "setup" && left > 0
           return (
@@ -394,7 +399,7 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
   return (
     <section className="hy-stack gap-2" aria-label={title}>
       <h3 className="john-subhead">{title}</h3>
-      <ul className="hy-list overflow-clip rounded-lg border border-line">
+      <ul className="hy-list overflow-clip border border-line">
         {rows.map((row, index) => {
           const area = lookup(areaKeys, row.area)
           const code = lookup(codeKeys, row.code)
@@ -524,7 +529,7 @@ function BrowserScreen() {
     <>
       <Back />
       <PageTitle>{t("browserTitle")}</PageTitle>
-      <section className="hy-glass hy-glass--card hy-stack max-w-2xl gap-4 p-4 md:p-5" aria-label={t("browserTitle")}>
+      <section className="hy-glass hy-glass--card hy-stack max-w-3xl gap-4 p-4 md:p-5" aria-label={t("browserTitle")}>
         <p className="hy-secondary text-ink">{t("browserKeeps")}</p>
         <ul className="hy-stack gap-1" aria-label={t("browserKeeps")}>
           {keeps.map((key) => (
@@ -599,7 +604,7 @@ function SettingsScreen() {
     <>
       <Back />
       <PageTitle>{t("settingsTitle")}</PageTitle>
-      <section className="hy-glass hy-glass--card hy-stack max-w-2xl gap-4 p-4 md:p-5">
+      <section className="hy-glass hy-glass--card hy-stack max-w-3xl gap-4 p-4 md:p-5">
         <Row id="set-theme" title={t("theme")}>
           <SegmentedControl
             label={t("theme")}
@@ -644,7 +649,7 @@ function AboutScreen() {
       <PageTitle>{t("aboutTitle")}</PageTitle>
       <DataView resource={me} skeletonRows={1}>
         {(data) => (
-          <section className="hy-glass hy-glass--card max-w-2xl p-4 md:p-5" aria-label={t("aboutTitle")}>
+          <section className="hy-glass hy-glass--card max-w-3xl p-4 md:p-5" aria-label={t("aboutTitle")}>
             <dl className="hy-kv">
               <dt>{t("appName")}</dt>
               <dd>

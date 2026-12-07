@@ -972,6 +972,7 @@ export const en = {
   browserAddGo: "Add this site",
   browserWhatAdd: "John will open {host} on this computer, read the deadlines there and add them to your tasks.",
   browserWhatRemove: "John stops reading {name} and deletes the sign-in it kept on this computer.",
+  browserAssetsExtra: "Only the first three are used: {n} more will be left out.",
 } as const
 
 export type Strings = { [K in keyof typeof en]: string }

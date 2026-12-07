@@ -16,6 +16,7 @@ import { formatInstant } from "@/lib/format"
 import { dur, ease } from "@/lib/motion"
 import { formatLeft, useCountdown } from "@/lib/useNow"
 import { useToasts } from "@/state/toasts"
+import { useOnce } from "./setup/common"
 
 /** The QR code, drawn here from the address the server returned (an SVG path: the CSP allows no
  * `data:` image). Dark modules on a white tile with the four-module quiet zone, in both themes. */
@@ -252,14 +253,25 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
     if (pairing !== null && count > pairing.had) setPairing(null)
   }, [count, pairing])
 
-  const pair = async () => {
-    setFailed(false)
-    try {
-      setPairing({ answer: await startPairing(), had: count })
-    } catch {
-      setFailed(true)
-    }
-  }
+  // Leaving the screen with a code open ends it on the server too, as Close does.
+  const open = useRef(false)
+  useEffect(() => {
+    open.current = pairing !== null
+  }, [pairing])
+  useEffect(() => () => {
+    if (open.current) void cancelPairing().catch(() => undefined)
+  }, [])
+
+  const starting = useOnce()
+  const pair = () =>
+    starting.run(async () => {
+      setFailed(false)
+      try {
+        setPairing({ answer: await startPairing(), had: count })
+      } catch {
+        setFailed(true)
+      }
+    })
 
   // Closing the QR also ends the code on the server, so a photo of the screen pairs nothing.
   const close = async () => {
@@ -283,7 +295,7 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
   }
 
   const pairButton = (
-    <button type="button" className={phone ? btn.primary : "hy-btn hy-btn--primary min-h-12 md:min-h-10"} onClick={() => void pair()}>
+    <button type="button" className={phone ? btn.primary : "hy-btn hy-btn--primary min-h-12 md:min-h-10"} disabled={starting.busy} onClick={() => void pair()}>
       <Plus aria-hidden="true" />
       {t("devicesPair")}
     </button>

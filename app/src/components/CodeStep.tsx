@@ -61,9 +61,10 @@ function Issued({ issued, onGet, disabled }: { issued: CodeAnswer; onGet: () => 
         className="jc-code text-[32px] leading-tight font-semibold tracking-[0.18em] text-ink select-all md:text-[40px]"
         data-testid="app-code"
         translate="no"
-        aria-label={t("codeIs", { code: displayCode(issued.code).split("").join(" ") })}
       >
-        {displayCode(issued.code)}
+        {/* aria-label on a <p> is not read out; screen readers get the code letter by letter instead. */}
+        <span aria-hidden="true">{displayCode(issued.code)}</span>
+        <span className="sr-only">{t("codeIs", { code: displayCode(issued.code).split("").join(" ") })}</span>
       </p>
       <div className="flex flex-wrap items-center gap-x-2">
         <p className={`hy-meta ${left.expired ? "text-warning" : ""}`} role="status">
