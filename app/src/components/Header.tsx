@@ -36,7 +36,7 @@ export function searchHint(): string {
  * title, then the date and John's state. `hideTitle` is for a pushed screen that brings its
  * own heading and a way back.
  */
-const owned = new Set<Place>(["today", "tasks"])
+const owned = new Set<Place>(["today", "tasks", "memory", "more"])
 
 export function Header(props: { place: Place; hideTitle: boolean }) {
   const { t, language, zone } = useI18n()

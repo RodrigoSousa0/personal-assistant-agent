@@ -38,6 +38,7 @@ import { SourceControls } from "@/components/SourceControls"
 import { DevicesScreen } from "./Devices"
 import { ToolsScreen } from "./Tools"
 import { ComputerOnly, essentialsLeft, SetupScreen } from "./Setup"
+import { card, List as KitList, muted, Page, Row as KitRow, Section, strong, Tag } from "@/phone/ui"
 
 const entries: { sub: MoreSub; title: Key; hint: Key; icon: LucideIcon }[] = [
   { sub: "status", title: "moreStatus", hint: "moreStatusHint", icon: ActivityIcon },
@@ -81,17 +82,17 @@ function ProfileCard() {
   const waiting = needs ?? 0
   // KokonutUI account card: who it is with its state on the avatar's edge, then a footer row.
   return (
-    <a href={hrefFor("more", "status")} className="jc-profile" data-testid="more-profile">
-      <span className="jc-profile__top">
-        <span className="jc-profile__avatar" aria-hidden="true">
+    <a href={hrefFor("more", "status")} className={`${card} block overflow-hidden transition-colors active:bg-zinc-50 dark:active:bg-white/[0.03]`} data-testid="more-profile">
+      <span className="flex items-center gap-3 p-4">
+        <span className="relative grid size-11 shrink-0 place-items-center rounded-full bg-zinc-900 text-[17px] font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900" aria-hidden="true">
           J
-          <span className="jc-profile__dot" data-tone={running ? "positive" : "warning"} />
+          <span className={`absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2 ring-white dark:ring-zinc-900 ${running ? "bg-emerald-500" : "bg-amber-500"}`} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="jc-profile__name" translate="no">
+          <span className={`block text-[16px] font-semibold ${strong}`} translate="no">
             {t("appName")}
           </span>
-          <span className="jc-profile__state">
+          <span className={`block text-[13px] ${muted}`}>
             {me.data ? (
               <>
                 {me.data.run_state === "running" ? t("barRunning") : t("barStopped")}
@@ -104,9 +105,9 @@ function ProfileCard() {
           </span>
         </span>
       </span>
-      <span className="jc-profile__foot">
+      <span className={`flex min-h-11 items-center justify-between gap-3 border-t border-black/[0.06] px-4 text-[13px] dark:border-white/[0.06] ${muted}`}>
         <span className="min-w-0 truncate">{waiting === 0 ? t("caughtUp") : waiting === 1 ? t("todaySummaryOne") : t("todaySummaryMany", { n: waiting })}</span>
-        <span className="jc-profile__go">
+        <span className={`flex shrink-0 items-center gap-0.5 font-medium ${strong}`}>
           {t("moreStatus")}
           <ChevronRight aria-hidden="true" className="size-4" />
         </span>
@@ -124,43 +125,38 @@ function MoreIndex() {
   const left = essentialsLeft(useResource<Onboarding>(loopback ? "/setup/onboarding" : null).data, useApp().me.data?.mode)
   const shown = entries.filter((e) => loopback || (e.sub !== "devices" && e.sub !== "setup"))
   const ordered = left > 0 ? [...shown.filter((e) => e.sub === "setup"), ...shown.filter((e) => e.sub !== "setup")] : shown
-  const cell = ({ sub, title, hint, icon: Icon }: (typeof entries)[number]) => {
-    const todo = sub === "setup" && left > 0
-    return (
-      <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-12 text-sm">
-        <span className={`hy-cellrow__icon${todo ? " text-warning" : ""}`}>
-          <Icon aria-hidden="true" />
-        </span>
-        <span className="hy-cellrow__text">
-          <span className="font-medium">{t(title)}</span>
-          <span className="hy-meta">{todo ? t(left === 1 ? "setupStepsLeftOne" : "setupStepsLeft", { n: left }) : t(hint)}</span>
-        </span>
-        {todo ? (
-          <Badge tone="warning">
-            <span className="hy-num">{left}</span>
-          </Badge>
-        ) : null}
-        <ChevronRight aria-hidden="true" />
-      </a>
-    )
-  }
   if (phone) {
     const setupTodo = left > 0 ? shown.find((e) => e.sub === "setup") : undefined
+    const row = ({ sub, title, hint, icon }: (typeof entries)[number]) => {
+      const todo = sub === "setup" && left > 0
+      return (
+        <KitRow
+          key={sub}
+          href={hrefFor("more", sub)}
+          icon={icon}
+          tone={todo ? "warning" : "neutral"}
+          title={t(title)}
+          subtitle={todo ? t(left === 1 ? "setupStepsLeftOne" : "setupStepsLeft", { n: left }) : t(hint)}
+          trailing={todo ? <Tag tone="warning">{left}</Tag> : null}
+        />
+      )
+    }
     return (
-      <nav className="hy-stack gap-5" aria-label={t("moreTitle")}>
-        <ProfileCard />
-        {setupTodo ? <div className="hy-glass hy-glass--card hy-cells">{cell(setupTodo)}</div> : null}
-        {phoneGroups.map((group) => {
-          const items = group.subs.flatMap((sub) => shown.filter((e) => e.sub === sub && e !== setupTodo))
-          if (items.length === 0) return null
-          return (
-            <section key={group.title} className="jc-cells" aria-label={t(group.title)}>
-              <h2 className="jc-cells__title">{t(group.title)}</h2>
-              <div className="hy-glass hy-glass--card hy-cells">{items.map(cell)}</div>
-            </section>
-          )
-        })}
-      </nav>
+      <Page title={t("moreTitle")}>
+        <nav className="flex flex-col gap-6" aria-label={t("moreTitle")}>
+          <ProfileCard />
+          {setupTodo ? <KitList>{row(setupTodo)}</KitList> : null}
+          {phoneGroups.map((group) => {
+            const items = group.subs.flatMap((sub) => shown.filter((e) => e.sub === sub && e !== setupTodo))
+            if (items.length === 0) return null
+            return (
+              <Section key={group.title} title={t(group.title)}>
+                <KitList>{items.map(row)}</KitList>
+              </Section>
+            )
+          })}
+        </nav>
+      </Page>
     )
   }
   return (

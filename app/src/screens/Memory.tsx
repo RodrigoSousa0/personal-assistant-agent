@@ -8,7 +8,7 @@ import { layoutMemory, MemoryMap, newestNotes, type MapNode } from "@/components
 import { MemoryTimeline } from "@/components/MemoryTimeline"
 import { HeldCard } from "@/components/tools/parts"
 import { Waiting } from "@/components/Waiting"
-import { Badge, DataView, EmptyState, SectionTitle, SegmentedControl, Text } from "@/components/ui"
+import { Badge as Pill, DataView, EmptyState, SectionTitle, SegmentedControl, Text } from "@/components/ui"
 import { useI18n, type Language, type T } from "@/i18n"
 import { formatInstant, valueText } from "@/lib/format"
 import { digestKindLabel, factTitle, predicateLabel, relationLabel, skillName, sourceLabel } from "@/lib/labels"
@@ -18,12 +18,14 @@ import { hrefFor, navigate } from "@/lib/route"
 import { useNow } from "@/lib/useNow"
 import { useActions } from "@/state/actions"
 import { useChat } from "@/state/chat"
+import { btn, card, Empty, List as KitList, muted, Page, Row, SearchField, Section, Segmented, strong, toneText } from "@/phone/ui"
 
 // The mail providers a digest line can come from (`fake_mail` and `mail_fixture` in demo mode).
 const MAIL_PROVIDERS: ReadonlySet<string> = new Set(["gmail", "fake_mail", "mail_fixture"])
 
 const small = "hy-btn hy-btn--sm min-h-12 min-w-12 md:min-h-8 md:min-w-0"
 const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 md:size-8"
+const menuItem = `flex min-h-11 w-full items-center rounded-xl px-3 text-left text-[14px] ${strong} hover:bg-zinc-100 focus-visible:bg-zinc-100 outline-none dark:hover:bg-white/[0.06] dark:focus-visible:bg-white/[0.06]`
 
 /** A note cut to `max` characters, by code point so an emoji is never cut in half. */
 function shortNote(text: string, max: number): string {
@@ -148,6 +150,7 @@ function NoteMenu(props: {
   onForget: () => void
 }) {
   const { t } = useI18n()
+  const phone = useLayout() === "phone"
   const [open, setOpen] = useState(false)
   const menu = useRef<HTMLDivElement>(null)
   const menuId = useId()
@@ -193,7 +196,7 @@ function NoteMenu(props: {
       <button
         ref={props.buttonRef}
         type="button"
-        className={square}
+        className={phone ? `grid size-11 place-items-center rounded-full ${muted} hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-white/[0.06]` : square}
         disabled={props.disabled}
         aria-label={t("noteMenu", { note: shortNote(props.note.text ?? t("hidden"), 40) })}
         aria-haspopup="menu"
@@ -215,17 +218,17 @@ function NoteMenu(props: {
           id={menuId}
           role="menu"
           aria-label={t("noteMenu", { note: shortNote(props.note.text ?? t("hidden"), 40) })}
-          className="hy-glass hy-menu absolute right-0 top-full z-20 mt-1 rounded-[10px]"
+          className={phone ? `${card} absolute right-0 top-full z-20 mt-1 flex min-w-48 flex-col p-1 shadow-[0_8px_24px_rgb(0_0_0/0.12)]` : "hy-glass hy-menu absolute right-0 top-full z-20 mt-1 rounded-[10px]"}
           onKeyDown={onMenuKey}
         >
-          <button type="button" role="menuitem" tabIndex={-1} className="hy-menu__item min-h-12 rounded-[6px] md:min-h-9" onClick={() => choose(props.onPin)}>
+          <button type="button" role="menuitem" tabIndex={-1} className={phone ? menuItem : "hy-menu__item min-h-12 rounded-[6px] md:min-h-9"} onClick={() => choose(props.onPin)}>
             {props.pinLabel}
           </button>
           <button
             type="button"
             role="menuitem"
             tabIndex={-1}
-            className="hy-menu__item hy-menu__item--danger min-h-12 rounded-[6px] md:min-h-9"
+            className={phone ? `${menuItem} ${toneText.danger}` : "hy-menu__item hy-menu__item--danger min-h-12 rounded-[6px] md:min-h-9"}
             onClick={() => choose(props.onForget)}
           >
             {t("forgetMenu")}
@@ -238,7 +241,9 @@ function NoteMenu(props: {
 
 function Provenance({ note }: { note: MemoryNote }) {
   const { t } = useI18n()
-  return <Badge tone={note.source === "owner" ? "accent" : "info"}>{note.source === "owner" ? t("kept") : t("johnNoted")}</Badge>
+  const phone = useLayout() === "phone"
+  if (phone) return <span className={`font-medium ${note.source === "owner" ? strong : toneText.info}`}>{note.source === "owner" ? t("kept") : t("johnNoted")}</span>
+  return <Pill tone={note.source === "owner" ? "accent" : "info"}>{note.source === "owner" ? t("kept") : t("johnNoted")}</Pill>
 }
 
 /** Each source as its label and date, or the plain sentence for an item with none: "you told John
@@ -339,10 +344,13 @@ function useDay(): (value: string) => string {
 /** The meta line; `children` ends it (the list puts "Where this came from" there). */
 function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
   const { t, language, zone } = useI18n()
+  const phone = useLayout() === "phone"
+  const facts = phone ? `flex flex-wrap gap-x-2 gap-y-0.5 text-[13px] ${muted}` : "jc-facts"
+  const Badge = phone ? Word : Pill
   if (item.kind === "note") {
     const note = item.note
     return (
-      <p className="jc-facts">
+      <p className={facts}>
         <Provenance note={note} />
         <span className="hy-num">{note.last_used_at ? t("lastUsed", { when: formatInstant(note.last_used_at, zone, language) }) : t("neverUsed")}</span>
         {children}
@@ -352,7 +360,7 @@ function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
   if (item.kind === "digest") {
     const line = item.line
     return (
-      <p className="jc-facts">
+      <p className={facts}>
         <Badge tone="info">{digestKindLabel(t, line.kind)}</Badge>
         {line.relation ? <Badge>{relationLabel(t, line.relation)}</Badge> : null}
         {line.when ? (
@@ -371,7 +379,7 @@ function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
   }
   const fact = item.fact
   return (
-    <p className="jc-facts">
+    <p className={facts}>
       <span>
         <Text value={fact.subject} />
       </span>
@@ -382,6 +390,11 @@ function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
   )
 }
 
+/** A badge's words on a phone: its colour on the text, no pill. */
+function Word({ tone, children }: { tone?: "info" | "warning" | "danger"; children: ReactNode }) {
+  return <span className={`font-medium ${toneText[tone ?? "neutral"]}`}>{children}</span>
+}
+
 /** One item of the list: its title and meta, the note menu, and "Where this came from" to open. */
 function ItemRow({ item }: { item: Item }) {
   const { t } = useI18n()
@@ -390,7 +403,7 @@ function ItemRow({ item }: { item: Item }) {
   const panel = useId()
   const phone = useLayout() === "phone"
   const origin = (
-    <div id={panel} className="hy-stack gap-2 border-l-2 border-line pl-3" data-testid="item-origin">
+    <div id={panel} className={phone ? "flex flex-col gap-2 border-l-2 border-zinc-200 pl-3 dark:border-zinc-700" : "hy-stack gap-2 border-l-2 border-line pl-3"} data-testid="item-origin">
       <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
       <ItemFacts item={item} />
     </div>
@@ -399,12 +412,14 @@ function ItemRow({ item }: { item: Item }) {
     // KokonutUI AI memory: a dense row, title and one meta line; where it came from opens in place
     // from the row's own button instead of taking a third line on every row.
     return (
-      <li className="hy-list__row jc-memrow" data-testid={item.kind}>
-        <div className="hy-stack min-w-0 flex-1 gap-1">
-          <p className="john-row__title">
+      <li className="flex items-start gap-1 py-2.5 pr-1.5 pl-3.5" data-testid={item.kind}>
+        <div className="min-w-0 flex-1 py-0.5">
+          <p className={`text-[15px] font-medium leading-snug ${strong}`}>
             <Text value={itemTitle(item, t, day)} />
           </p>
-          <ItemMeta item={item} />
+          <div className="mt-0.5">
+            <ItemMeta item={item} />
+          </div>
           <AnimatePresence initial={false}>
             {open ? (
               <motion.div
@@ -423,13 +438,13 @@ function ItemRow({ item }: { item: Item }) {
         {item.kind === "note" ? <NoteActions note={item.note} /> : null}
         <button
           type="button"
-          className="hy-btn hy-btn--ghost hy-btn--icon jc-memrow__why"
+          className={`grid size-11 shrink-0 place-items-center rounded-full ${muted} hover:bg-zinc-100 dark:hover:bg-white/[0.06]`}
           aria-expanded={open}
           aria-controls={panel}
           aria-label={t("whereFrom")}
           onClick={() => setOpen(!open)}
         >
-          <ChevronDown aria-hidden="true" className={open ? "rotate-180" : undefined} />
+          <ChevronDown aria-hidden="true" className={`size-4 transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
         </button>
       </li>
     )
@@ -459,6 +474,13 @@ function ItemRow({ item }: { item: Item }) {
 }
 
 function Panel(props: { id: string; title: string; count?: number; hint?: string; children: ReactNode }) {
+  if (useLayout() === "phone")
+    return (
+      <Section title={props.title} count={props.count}>
+        {props.hint ? <p className={`-mt-1 px-1 text-[13px] ${muted}`}>{props.hint}</p> : null}
+        <div className={`${card} overflow-hidden [&>ul>li+li]:border-t [&>ul>li+li]:border-black/[0.06] dark:[&>ul>li+li]:border-white/[0.06]`}>{props.children}</div>
+      </Section>
+    )
   return (
     <section className="hy-glass hy-glass--card john-panel" aria-labelledby={props.id}>
       <div className="jc-panel-head flex-wrap">
@@ -709,6 +731,41 @@ function MemoryBody({ data: all }: { data: Memory }) {
     <Waiting feature="memory" command={command.memoryForget(data.notes[0].id)} id={note} />
   ) : null
 
+  if (phone)
+    return (
+      <Page title={t("memoryTitle")} subtitle={t("subMemory")}>
+        <div className="flex flex-col gap-3">
+          <SearchField id="memory-search" label={t("memorySearch")} placeholder={t("memorySearchHint")} value={query} onChange={setQuery} />
+          <Segmented
+            label={t("memView")}
+            value={shown}
+            onChange={setView}
+            options={[
+              { value: "list" as const, label: t("memViewList"), icon: List },
+              { value: "timeline" as const, label: t("memViewTimeline"), icon: GanttChart },
+            ]}
+          />
+        </div>
+        <KitList>
+          <Row icon={MessageCircle} title={t("tellJohn")} onClick={tell} />
+        </KitList>
+        {nothing && needle !== "" ? (
+          <Empty icon={Search} title={t("noResultsTitle", { q: query.trim() })} body={t("noResultsBody")}>
+            <button type="button" className={btn.secondary} onClick={() => setQuery("")}>
+              {t("clearSearch")}
+            </button>
+          </Empty>
+        ) : null}
+        {shown === "timeline" ? (
+          <div className={`${card} overflow-hidden p-2`}>
+            <MemoryTimeline data={data} now={now} needle={needle} narrow />
+          </div>
+        ) : (
+          <ListView data={data} match={match} />
+        )}
+        {waiting}
+      </Page>
+    )
   return (
     <>
       <div className="hy-stack gap-2.5">
@@ -741,26 +798,13 @@ function MemoryBody({ data: all }: { data: Memory }) {
             ]}
           />
         </div>
-        {phone ? (
-          // A phone gives the ask a whole cell, like a settings row: one tap opens the chat.
-          <div className="hy-glass hy-glass--card hy-cells">
-            <button type="button" className="hy-cellrow min-h-12 w-full text-left text-sm" onClick={tell}>
-              <span className="hy-cellrow__icon">
-                <MessageCircle aria-hidden="true" />
-              </span>
-              <span className="hy-cellrow__text font-medium">{t("tellJohn")}</span>
-              <ChevronRight aria-hidden="true" />
-            </button>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
-            <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" onClick={tell}>
-              <MessageCircle aria-hidden="true" />
-              {t("tellJohn")}
-            </button>
-          </div>
-        )}
-        {phone ? null : waiting}
+        <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+          <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" onClick={tell}>
+            <MessageCircle aria-hidden="true" />
+            {t("tellJohn")}
+          </button>
+        </div>
+        {waiting}
       </div>
 
       {nothing && needle !== "" ? (
@@ -796,14 +840,12 @@ function MemoryBody({ data: all }: { data: Memory }) {
           {inspector ? <InspectorSlot>{detail}</InspectorSlot> : <div className="hy-glass hy-glass--card">{detail}</div>}
         </div>
       ) : null}
-      {shown === "timeline" ? <MemoryTimeline data={data} now={now} needle={needle} narrow={layout === "phone"} /> : null}
+      {shown === "timeline" ? <MemoryTimeline data={data} now={now} needle={needle} /> : null}
       {shown !== "map" && inspector ? (
         <InspectorSlot>
           <MemorySummary data={data} />
         </InspectorSlot>
       ) : null}
-      {/* On a phone what John knows comes first; the note about missing buttons follows it. */}
-      {phone ? waiting : null}
     </>
   )
 }
