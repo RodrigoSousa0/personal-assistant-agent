@@ -7,6 +7,10 @@ import { devices, me, pairing } from "@/api/fixtures"
 import { PairRoute, readPairFragment } from "@/screens/Pair"
 import { failure, mockApi, ok, renderApp, withFeatures, ALL } from "@/test/helpers"
 
+// Vitest's jsdom environment exposes its JSDOM instance: moving the page to a phone's address is
+// the only way to make `window.location` say where a phone opens the app.
+declare const jsdom: { reconfigure(options: { url: string }): void }
+
 // APP-4 group B (AD-39): the shared test vector, the phone's pairing page, the signing client, the
 // "no longer paired" screen and More → Devices.
 
@@ -209,6 +213,27 @@ describe("the signing client", () => {
     renderApp("#/today")
     expect(await screen.findByRole("heading", { name: "Sign in from your computer" })).toBeInTheDocument()
   })
+
+  // An Android app installed from the pairing page before pairing opens the manifest's start URL
+  // with no device; so does the tailnet address, a separate origin, before pairing there.
+  test.each(["http://192.168.1.20:48767/", "https://desk-pc.tail1a2b3c.ts.net/"])(
+    "a 401 on a phone's address (%s) says where the code is, never `john app`",
+    async (url) => {
+      const computer = window.location.href
+      jsdom.reconfigure({ url })
+      try {
+        mockApi({ "/me": failure(401, "permission_denied", "") })
+        renderApp("#/today")
+        expect(await screen.findByRole("heading", { name: "Scan the code on your computer" })).toBeInTheDocument()
+        expect(screen.getByText("On your computer, open John AI, then More, Devices, Pair a phone.")).toBeInTheDocument()
+        expect(screen.queryByRole("heading", { name: "Sign in from your computer" })).toBeNull()
+        expect(screen.queryByText("john app")).toBeNull()
+      } finally {
+        window.localStorage.clear() // this address's own storage, before leaving it
+        jsdom.reconfigure({ url: computer })
+      }
+    },
+  )
 })
 
 describe("More → Devices", () => {
