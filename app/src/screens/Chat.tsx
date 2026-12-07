@@ -1,5 +1,5 @@
 import { ArrowUp, ListChecks, Quote } from "lucide-react"
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react"
 import { history, isFinal } from "@/api/harness"
 import type { Activity, Turn, TurnsPage } from "@/api/types"
 import { useResource } from "@/api/useResource"
@@ -195,6 +195,20 @@ function Asked({ turn }: { turn: Turn }) {
 
 /** The chat (Hyaline OwnerChat): the owner-wide conversation from all three interfaces, the
  * composer, and the answer John writes. Nothing is stored in the browser. */
+/** An empty thread opens on John itself, centred, like a messenger's first screen: who answers, then why it is quiet. */
+function Welcome({ children }: { children: ReactNode }) {
+  const { t } = useI18n()
+  return (
+    <div className="jc-welcome">
+      <span className="john-mark jc-welcome__mark" aria-hidden="true">
+        J
+      </span>
+      <p className="jc-welcome__title">{t("chatWelcome")}</p>
+      {children}
+    </div>
+  )
+}
+
 export function ChatScreen() {
   const { t, language } = useI18n()
   const { features } = useFeatures()
@@ -291,9 +305,9 @@ export function ChatScreen() {
       >
         <div className="jc-thread mx-auto w-full max-w-3xl">
           {!on ? (
-            <div className="grid flex-1 place-items-center py-10">
+            <Welcome>
               <Waiting feature="chat" id={note} className="max-w-lg" />
-            </div>
+            </Welcome>
           ) : (
             <>
               {more ? (
@@ -314,7 +328,9 @@ export function ChatScreen() {
                 </p>
               ) : null}
               {turns.length === 0 && page.status === "ready" && chat.local.length === 0 ? (
-                <p className="hy-secondary text-center">{t("chatEmpty")}</p>
+                <Welcome>
+                  <p className="hy-secondary">{t("chatEmpty")}</p>
+                </Welcome>
               ) : null}
               {thread.map((item, index) =>
                 "turn_id" in item ? (

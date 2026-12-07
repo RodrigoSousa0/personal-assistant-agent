@@ -1843,6 +1843,29 @@
     flex-direction: column;
     gap: 22px;
     padding: 20px 4px 24px;
+    min-height: 100%;
+  }
+
+  .jc-welcome {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    margin: auto 0;
+    padding: 32px 12px;
+    text-align: center;
+  }
+
+  .jc-welcome__mark {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    font-size: 28px;
+  }
+
+  .jc-welcome__title {
+    font: 600 20px/1.3 var(--font-text);
+    color: var(--ink);
   }
 
   .jc-bubble {
@@ -2903,6 +2926,13 @@
     line-height: 1.2;
   }
 
+  /* The eyebrow already names the kind, so a phone gives the icon's column back to the title. The
+     note about missing buttons is said once, under the Tasks list, not in the day's main card. */
+  [data-layout="phone"] [data-testid="focus-card"] > .flex > .hy-list__icon,
+  [data-layout="phone"] [data-testid="focus-card"] .jc-soon {
+    display: none;
+  }
+
   /* Sheets rise from the bottom on a phone (KokonutUI's smooth drawer, Hyaline BottomSheet): the
      thumb is already there, and the page above stays in view. */
   /* Sheets are portaled to the body, outside the shell's data-layout, so this goes by width. */
@@ -2926,6 +2956,92 @@
       transform: translateY(24px);
       opacity: 0;
     }
+  }
+
+  /* ------------------------------------------------- phone: More */
+  .jc-profile {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 16px;
+    border-radius: 10px;
+    background: var(--jc-cell, var(--surface-raised));
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  .jc-profile:active {
+    background: color-mix(in srgb, var(--jc-cell, var(--surface-raised)) 85%, var(--ink));
+  }
+
+  .jc-profile__mark {
+    width: 52px;
+    height: 52px;
+    font-size: 22px;
+  }
+
+  .jc-profile__name {
+    display: block;
+    font: 600 18px/1.25 var(--font-text);
+  }
+
+  .jc-profile__state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 2px 0;
+    font-size: 14px;
+    color: var(--ink-muted);
+  }
+
+  .jc-profile__state::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warning);
+  }
+
+  .jc-profile__state[data-tone="positive"]::before {
+    background: var(--positive);
+  }
+
+  .jc-profile .hy-meta {
+    display: block;
+  }
+
+  /* ------------------------------------------------- phone: Tasks */
+  .jc-task {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .jc-task .jc-facts {
+    flex-wrap: nowrap;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .jc-task .hy-badge {
+    flex: none;
+    margin-top: 2px;
+  }
+
+  .jc-task__chev {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: var(--ink-muted);
+  }
+
+  .jc-fold > summary {
+    display: flex;
+    min-height: 44px;
+    align-items: center;
+    cursor: pointer;
+    text-decoration: underline;
   }
 
   /* ------------------------------------------------- reduced motion */

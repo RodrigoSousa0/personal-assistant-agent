@@ -12,6 +12,7 @@ import { formatDay, formatDuration, formatInstant, formatMoney, formatTime } fro
 import { stateLabel } from "@/lib/labels"
 import { phaseKeys, phasesOn } from "@/lib/phases"
 import { fingerprint, reminderKeys, taskStory, type StoryEntry } from "@/lib/proof"
+import { useLayout } from "@/lib/layout"
 import { hrefFor, navigate } from "@/lib/route"
 import { witnessOf } from "@/lib/witness"
 
@@ -296,6 +297,7 @@ function Body({ detail }: { detail: Detail }) {
   // just leaves the line out: it is never an error on this screen.
   const trail = useResource<TaskTrail>(`/tasks/${encodeURIComponent(why.id)}/trail`)
   const awaiting = trail.data?.awaiting
+  const phone = useLayout() === "phone"
   return (
     <div className="hy-stack gap-5">
       <header className="hy-stack gap-3">
@@ -328,7 +330,15 @@ function Body({ detail }: { detail: Detail }) {
             <div className="col-start-2 hy-stack mt-2 gap-1" data-testid="next-prepared">
               <p className="hy-meta">{t("preparedFound")}</p>
               {/* Options alone come with no text: there is nothing hidden to mark then. */}
-              {detail.preparation.text !== null || detail.preparation.options.length === 0 ? (
+              {detail.preparation.text !== null && detail.preparation.options.length > 0 && phone ? (
+                // A phone shows the typed options as cards; the same list as prose folds away under them.
+                <details className="jc-fold">
+                  <summary className="hy-meta">{t("preparedNote")}</summary>
+                  <p className="whitespace-pre-line text-sm text-ink">
+                    <Text value={detail.preparation.text} />
+                  </p>
+                </details>
+              ) : detail.preparation.text !== null || detail.preparation.options.length === 0 ? (
                 <p className="whitespace-pre-line text-sm text-ink">
                   <Text value={detail.preparation.text} />
                 </p>

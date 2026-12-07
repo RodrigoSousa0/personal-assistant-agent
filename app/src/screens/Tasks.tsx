@@ -1,4 +1,4 @@
-import { ListChecks, MessageCircle, Search } from "lucide-react"
+import { ChevronRight, ListChecks, MessageCircle, Search } from "lucide-react"
 import { useState } from "react"
 import type { Task } from "@/api/types"
 import { TaskActions } from "@/components/TaskActions"
@@ -7,6 +7,7 @@ import { Badge, DataView, EmptyState, FollowThrough, SegmentedControl, Text } fr
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDue } from "@/lib/format"
+import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
 import { hrefFor, navigate } from "@/lib/route"
 import { groupTasks, type GroupName } from "@/lib/today"
@@ -34,16 +35,29 @@ const badged = new Set(["waiting_user", "waiting_external", "blocked"])
 
 /** The line under a title: due, kind, a state badge for the three tasks-v2 states, and "Prepared".
  * The hash handle is shown only where a command needs it (the commands line). */
-function Facts({ task }: { task: Task }) {
+function Facts({ task, badges = true }: { task: Task; badges?: boolean }) {
   const { t, language, zone } = useI18n()
   return (
     <span className="jc-facts">
       <FollowThrough on={rowPhases(task)} />
       <span className="hy-num">{formatDue(task, zone, language, t)}</span>
       <span>{kindLabel(t, task.kind)}</span>
-      {badged.has(task.state) ? <Badge tone={task.state === "blocked" ? "danger" : "warning"}>{stateLabel(t, task.state)}</Badge> : null}
-      {task.prepared ? <Badge tone="info">{t("prepared")}</Badge> : null}
+      {badges ? <StateBadges task={task} /> : null}
     </span>
+  )
+}
+
+function StateBadges({ task, one = false }: { task: Task; one?: boolean }) {
+  const { t } = useI18n()
+  const state = badged.has(task.state) ? <Badge tone={task.state === "blocked" ? "danger" : "warning"}>{stateLabel(t, task.state)}</Badge> : null
+  const prepared = task.prepared ? <Badge tone="info">{t("prepared")}</Badge> : null
+  // A phone row has room for one badge beside its title: what blocks the task beats "Prepared".
+  if (one) return state ?? prepared
+  return (
+    <>
+      {state}
+      {prepared}
+    </>
   )
 }
 
@@ -51,6 +65,30 @@ const stripes: Partial<Record<GroupName, string>> = { proposed: "suggestion", ov
 
 function TaskRow({ task, hintId, group }: { task: Task; hintId: string; group: GroupName }) {
   const { t } = useI18n()
+  const phone = useLayout() === "phone"
+  if (phone)
+    return (
+      <li className="hy-list__row john-row jc-stripe jc-task" data-stripe={stripes[group]} data-testid="task-row">
+        <div className="hy-stack min-w-0 flex-1 gap-1">
+          <div className="flex items-start gap-2">
+            <a href={hrefFor("tasks", task.id)} className="john-row__title min-w-0 flex-1">
+              <Text value={task.title} />
+            </a>
+            <StateBadges task={task} one />
+          </div>
+          <Facts task={task} badges={false} />
+          {task.same_source_as?.[0] ? (
+            <a href={hrefFor("tasks", task.same_source_as[0])} className="hy-meta relative z-[1] flex min-h-11 w-fit items-center underline" data-testid="same-source">
+              {t("sameSource")}
+            </a>
+          ) : null}
+          <div className="john-row__actions empty:hidden">
+            <TaskActions task={task} describedBy={hintId} />
+          </div>
+        </div>
+        <ChevronRight aria-hidden="true" className="jc-task__chev" />
+      </li>
+    )
   return (
     <li
       className="hy-list__row john-row jc-stripe flex-wrap items-center gap-x-4 gap-y-2"
@@ -80,6 +118,7 @@ function Body() {
   const { tasks, today, lan } = useApp()
   const { features } = useFeatures()
   const chat = useChat()
+  const phone = useLayout() === "phone"
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<Filter>("all")
   const hintId = "tasks-commands-line"
@@ -110,6 +149,7 @@ function Body() {
         const allowed = filters.find((f) => f.id === filter)?.groups ?? null
         const groups = groupTasks(data.tasks.filter((task) => match(task.title)), today.data).filter((g) => allowed === null || allowed.includes(g.name))
         const actionable = data.tasks.find((task) => task.state !== "proposed") ?? data.tasks[0]
+        const waiting = lan ? <Waiting feature="lan" /> : actionable && features.commands !== "on" ? <Waiting feature="commands" handle={actionable.handle} id={hintId} /> : null
         return (
           <>
             <div className="hy-stack gap-2.5">
@@ -133,7 +173,7 @@ function Body() {
                 </div>
                 <SegmentedControl label={t("tasksFilter")} value={filter} onChange={setFilter} options={filters.map((f) => ({ value: f.id, label: t(f.label) }))} />
               </div>
-              {lan ? <Waiting feature="lan" /> : actionable && features.commands !== "on" ? <Waiting feature="commands" handle={actionable.handle} id={hintId} /> : null}
+              {phone ? null : waiting}
             </div>
             {groups.length === 0 ? (
               <EmptyState icon={Search} title={t("noResultsTitle", { q: query.trim() })} body={t("noResultsBody")}>
@@ -157,6 +197,8 @@ function Body() {
                 </ul>
               </section>
             ))}
+            {/* On a phone the list comes first; a note about missing buttons follows it. */}
+            {phone ? waiting : null}
           </>
         )
       }}

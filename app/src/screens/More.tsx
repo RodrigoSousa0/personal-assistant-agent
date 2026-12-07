@@ -28,6 +28,7 @@ import { Badge, DataView, Details, EmptyState, PageTitle, SegmentedControl, Tip 
 import { useI18n, type Key, type T } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { formatDay, formatInstant } from "@/lib/format"
+import { useLayout } from "@/lib/layout"
 import { lookup } from "@/lib/lookup"
 import { dur, ease } from "@/lib/motion"
 import { whereRan } from "@/lib/proof"
@@ -65,14 +66,94 @@ function useLoopback(): boolean {
   return useApp().me.data?.origin === "loopback"
 }
 
+// A phone groups More like a settings app: what John is and did, what it connects to, this app.
+const phoneGroups: { title: Key; subs: MoreSub[] }[] = [
+  { title: "groupJohn", subs: ["status", "agents", "tools"] },
+  { title: "groupConnections", subs: ["sources", "devices", "browser"] },
+  { title: "groupApp", subs: ["settings", "setup", "about"] },
+]
+
+/** John at the head of More on a phone: who it is, whether it runs, and what waits. Opens Status. */
+function ProfileCard() {
+  const { t } = useI18n()
+  const { me, needs } = useApp()
+  const running = me.data?.run_state === "running" && me.data.model !== "unavailable"
+  const waiting = needs ?? 0
+  return (
+    <a href={hrefFor("more", "status")} className="jc-profile" data-testid="more-profile">
+      <span className="john-mark jc-profile__mark" aria-hidden="true">
+        J
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="jc-profile__name" translate="no">
+          {t("appName")}
+        </span>
+        <span className="jc-profile__state" data-tone={running ? "positive" : "warning"}>
+          {me.data ? (
+            <>
+              {me.data.run_state === "running" ? t("barRunning") : t("barStopped")}
+              {" · "}
+              {me.data.provider === "anthropic" ? t("barClaude") : t("barLocal")}
+            </>
+          ) : (
+            t("loading")
+          )}
+        </span>
+        <span className="hy-meta">{waiting === 0 ? t("caughtUp") : waiting === 1 ? t("todaySummaryOne") : t("todaySummaryMany", { n: waiting })}</span>
+      </span>
+      <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-ink-muted" />
+    </a>
+  )
+}
+
 function MoreIndex() {
   const { t } = useI18n()
+  const phone = useLayout() === "phone"
   const loopback = useLoopback()
   // While an essential is still to do, Setup leads the list with its count (the same count as the
   // Setup hub and Today's banner); once all is done it goes back to its place.
   const left = essentialsLeft(useResource<Onboarding>(loopback ? "/setup/onboarding" : null).data, useApp().me.data?.mode)
   const shown = entries.filter((e) => loopback || (e.sub !== "devices" && e.sub !== "setup"))
   const ordered = left > 0 ? [...shown.filter((e) => e.sub === "setup"), ...shown.filter((e) => e.sub !== "setup")] : shown
+  const cell = ({ sub, title, hint, icon: Icon }: (typeof entries)[number]) => {
+    const todo = sub === "setup" && left > 0
+    return (
+      <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
+        <span className={`hy-cellrow__icon${todo ? " text-warning" : ""}`}>
+          <Icon aria-hidden="true" />
+        </span>
+        <span className="hy-cellrow__text">
+          <span className="font-medium">{t(title)}</span>
+          <span className="hy-meta">{todo ? t(left === 1 ? "setupStepsLeftOne" : "setupStepsLeft", { n: left }) : t(hint)}</span>
+        </span>
+        {todo ? (
+          <Badge tone="warning">
+            <span className="hy-num">{left}</span>
+          </Badge>
+        ) : null}
+        <ChevronRight aria-hidden="true" />
+      </a>
+    )
+  }
+  if (phone) {
+    const setupTodo = left > 0 ? shown.find((e) => e.sub === "setup") : undefined
+    return (
+      <nav className="hy-stack gap-5" aria-label={t("moreTitle")}>
+        <ProfileCard />
+        {setupTodo ? <div className="hy-glass hy-glass--card hy-cells">{cell(setupTodo)}</div> : null}
+        {phoneGroups.map((group) => {
+          const items = group.subs.flatMap((sub) => shown.filter((e) => e.sub === sub && e !== setupTodo))
+          if (items.length === 0) return null
+          return (
+            <section key={group.title} className="jc-cells" aria-label={t(group.title)}>
+              <h2 className="jc-cells__title">{t(group.title)}</h2>
+              <div className="hy-glass hy-glass--card hy-cells">{items.map(cell)}</div>
+            </section>
+          )
+        })}
+      </nav>
+    )
+  }
   return (
     <>
       <nav className="hy-glass hy-glass--card hy-cells max-w-2xl" aria-label={t("moreTitle")}>

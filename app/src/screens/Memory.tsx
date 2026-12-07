@@ -657,6 +657,16 @@ function MemoryBody({ data: all }: { data: Memory }) {
   // shows the list once the window narrows.
   const mapFits = layout !== "phone"
   const shown: View = view === "map" && !mapFits ? "list" : view
+  const phone = layout === "phone"
+  const tell = () => {
+    chat.requestFocus()
+    navigate(hrefFor("chat"))
+  }
+  const waiting = actions.lan ? (
+    <Waiting feature="lan" />
+  ) : actions.waiting && data.notes[0] ? (
+    <Waiting feature="memory" command={command.memoryForget(data.notes[0].id)} id={note} />
+  ) : null
 
   return (
     <>
@@ -690,24 +700,26 @@ function MemoryBody({ data: all }: { data: Memory }) {
             ]}
           />
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
-          <button
-            type="button"
-            className="hy-btn hy-btn--sm min-h-12 md:min-h-8"
-            onClick={() => {
-              chat.requestFocus()
-              navigate(hrefFor("chat"))
-            }}
-          >
-            <MessageCircle aria-hidden="true" />
-            {t("tellJohn")}
-          </button>
-        </div>
-        {actions.lan ? (
-          <Waiting feature="lan" />
-        ) : actions.waiting && data.notes[0] ? (
-          <Waiting feature="memory" command={command.memoryForget(data.notes[0].id)} id={note} />
-        ) : null}
+        {phone ? (
+          // A phone gives the ask a whole cell, like a settings row: one tap opens the chat.
+          <div className="hy-glass hy-glass--card hy-cells">
+            <button type="button" className="hy-cellrow min-h-14 w-full text-left text-sm" onClick={tell}>
+              <span className="hy-cellrow__icon">
+                <MessageCircle aria-hidden="true" />
+              </span>
+              <span className="hy-cellrow__text font-medium">{t("tellJohn")}</span>
+              <ChevronRight aria-hidden="true" />
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+            <button type="button" className="hy-btn hy-btn--sm min-h-12 md:min-h-8" onClick={tell}>
+              <MessageCircle aria-hidden="true" />
+              {t("tellJohn")}
+            </button>
+          </div>
+        )}
+        {phone ? null : waiting}
       </div>
 
       {nothing && needle !== "" ? (
@@ -749,6 +761,8 @@ function MemoryBody({ data: all }: { data: Memory }) {
           <MemorySummary data={data} />
         </InspectorSlot>
       ) : null}
+      {/* On a phone what John knows comes first; the note about missing buttons follows it. */}
+      {phone ? waiting : null}
     </>
   )
 }
