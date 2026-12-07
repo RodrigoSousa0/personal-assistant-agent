@@ -1,8 +1,9 @@
 /**
- * The phone's own component kit, drawn from KokonutUI (MIT, kokonutui.com): zinc neutrals, ring
- * borders instead of outlines, 13 to 15px type, rounded-2xl groups. It shares no class with the
- * desktop console: a phone screen is built from these and Tailwind only, so its density and look
- * are decided here and nowhere else.
+ * The phone's component kit, on BigBrainUI Mobile (ExpoKit's kit theme): the `kit-*` tokens in
+ * app.css, 16px body and 14px secondary text, a 4pt grid with 16px margins and 24px between
+ * sections, 12px corners with pills for chips, hairline edges instead of shadows, and colour only
+ * for state. It shares no class with the desktop console: a phone screen is built from these and
+ * Tailwind only, so its density and look are decided here and nowhere else.
  */
 import { ChevronRight, Search as SearchIcon, type LucideIcon } from "lucide-react"
 import { motion } from "motion/react"
@@ -10,45 +11,37 @@ import { useId, useState, type CSSProperties, type ReactNode } from "react"
 
 export type Tone = "neutral" | "warning" | "danger" | "positive" | "info"
 
-export const card =
-  "rounded-2xl bg-white ring-1 ring-black/[0.06] shadow-[0_1px_2px_rgb(0_0_0/0.04)] dark:bg-zinc-900 dark:shadow-none dark:ring-white/[0.08]"
-export const strong = "text-zinc-900 dark:text-zinc-100"
-export const muted = "text-zinc-500 dark:text-zinc-400"
-export const divide = "divide-y divide-black/[0.06] dark:divide-white/[0.06]"
-const press = "transition-colors duration-100 active:bg-zinc-50 dark:active:bg-white/[0.03]"
-const focus = "outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-inset"
+export const card = "rounded-xl border border-kit-border bg-kit-card"
+export const strong = "text-kit-fg"
+export const muted = "text-kit-muted-fg"
+export const divide = "divide-y divide-kit-border"
+const press = "transition-colors duration-100 active:bg-kit-muted"
+const focus = "outline-none focus-visible:ring-2 focus-visible:ring-kit-ring focus-visible:ring-inset"
+const control =
+  "inline-flex h-11 items-center justify-center gap-2 rounded-xl px-4 text-[16px] font-medium transition-[transform,background-color] duration-100 active:scale-[0.98] disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-kit-ring focus-visible:ring-offset-2 focus-visible:ring-offset-kit-bg"
 
 export const btn = {
-  primary:
-    "inline-flex h-11 items-center justify-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[14px] font-medium text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.14),0_1px_2px_rgb(0_0_0/0.16)] transition-transform duration-100 active:scale-[0.98] disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900",
-  secondary:
-    "inline-flex h-11 items-center justify-center gap-1.5 rounded-full bg-zinc-100 px-4 text-[14px] font-medium text-zinc-900 transition-transform duration-100 active:scale-[0.98] disabled:opacity-40 dark:bg-zinc-800 dark:text-zinc-100",
-  /** Something that cannot be taken back: the secondary pill with the danger colour on its words. */
-  danger:
-    "inline-flex h-11 items-center justify-center gap-1.5 rounded-full bg-red-50 px-4 text-[14px] font-medium text-red-600 transition-transform duration-100 active:scale-[0.98] disabled:opacity-40 dark:bg-red-500/10 dark:text-red-400",
-  /** A choice among several: outlined, filled while pressed. */
-  chip: "inline-flex h-11 items-center rounded-full px-4 text-[14px] font-medium text-zinc-700 ring-1 ring-black/[0.08] transition-colors disabled:opacity-40 aria-pressed:bg-zinc-900 aria-pressed:text-white aria-pressed:ring-transparent dark:text-zinc-300 dark:ring-white/[0.1] dark:aria-pressed:bg-zinc-100 dark:aria-pressed:text-zinc-900",
+  primary: `${control} bg-kit-primary text-kit-primary-fg`,
+  secondary: `${control} bg-kit-secondary text-kit-fg`,
+  /** Something that cannot be taken back: the secondary button with the danger colour on its words. */
+  danger: `${control} bg-kit-secondary text-kit-danger`,
+  /** A choice among several: an outlined pill, filled while pressed. */
+  chip: "inline-flex h-11 items-center rounded-full border border-kit-border px-4 text-[14px] font-medium text-kit-fg transition-colors disabled:opacity-40 aria-pressed:border-transparent aria-pressed:bg-kit-primary aria-pressed:text-kit-primary-fg outline-none focus-visible:ring-2 focus-visible:ring-kit-ring",
 }
 
 /** A text field: the search field's shape without its icon. */
+// 16px text keeps a phone browser from zooming into the field on focus.
 export const input =
-  "h-11 w-full min-w-0 rounded-xl bg-zinc-100 px-3.5 text-[15px] text-zinc-900 placeholder:text-zinc-400 outline-none ring-1 ring-transparent transition-shadow focus:ring-zinc-300 dark:bg-zinc-900 dark:text-zinc-100 dark:ring-white/[0.06] dark:focus:ring-zinc-600"
-export const label = "text-[13px] font-medium text-zinc-500 dark:text-zinc-400"
+  "h-11 w-full min-w-0 rounded-xl border border-kit-input bg-kit-card px-3.5 text-[16px] text-kit-fg placeholder:text-kit-muted-fg outline-none transition-colors focus:border-kit-ring"
+export const label = "text-[14px] font-medium text-kit-muted-fg"
 
-const tiles: Record<Tone, string> = {
-  neutral: "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300",
-  warning: "bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400",
-  danger: "bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-400",
-  positive: "bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400",
-  info: "bg-sky-50 text-sky-700 dark:bg-sky-500/10 dark:text-sky-300",
-}
-
+/** Colour carries state only: success, warning, danger. "Prepared" (info) reads in the text colour. */
 export const toneText: Record<Tone, string> = {
   neutral: muted,
-  warning: "text-amber-600 dark:text-amber-400",
-  danger: "text-red-600 dark:text-red-400",
-  positive: "text-emerald-600 dark:text-emerald-400",
-  info: "text-sky-700 dark:text-sky-300",
+  warning: "text-kit-warning",
+  danger: "text-kit-danger",
+  positive: "text-kit-success",
+  info: strong,
 }
 
 /** A screen: its large title and one line under it, then its sections 24px apart. */
@@ -57,8 +50,8 @@ export function Page(props: { title: ReactNode; subtitle?: ReactNode; action?: R
     <div className="flex flex-col gap-6 pb-2">
       <header className="flex items-end justify-between gap-3 pt-1">
         <div className="min-w-0">
-          <h1 className={`text-[26px] font-semibold leading-tight tracking-tight text-balance ${strong}`}>{props.title}</h1>
-          {props.subtitle ? <p className={`mt-1 text-[14px] ${muted}`}>{props.subtitle}</p> : null}
+          <h1 className={`text-[30px] leading-9 font-semibold tracking-[-0.8px] text-balance ${strong}`}>{props.title}</h1>
+          {props.subtitle ? <p className={`mt-1 text-[14px] leading-5 ${muted}`}>{props.subtitle}</p> : null}
         </div>
         {props.action}
       </header>
@@ -73,9 +66,9 @@ export function Section(props: { title: string; count?: number; action?: ReactNo
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2" data-testid={props.testId}>
       <div className="flex min-h-6 items-center justify-between gap-3 px-1">
-        <h2 id={id} className={`text-[13px] font-medium ${muted}`}>
+        <h2 id={id} className={`text-[14px] font-medium ${muted}`}>
           {props.title}
-          {props.count ? <span className="ml-1.5 tabular-nums text-zinc-400 dark:text-zinc-500">{props.count}</span> : null}
+          {props.count ? <span className="ml-1.5 tabular-nums">{props.count}</span> : null}
         </h2>
         {props.action}
       </div>
@@ -86,7 +79,7 @@ export function Section(props: { title: string; count?: number; action?: ReactNo
 
 /** A link-like word at the end of a section's label line. */
 export function SectionAction(props: { children: ReactNode; onClick?: () => void; href?: string; expanded?: boolean }) {
-  const cls = `-my-2 flex min-h-11 items-center text-[13px] font-medium ${strong}`
+  const cls = `-my-2 flex min-h-11 items-center text-[14px] font-medium ${strong}`
   return props.href ? (
     <a href={props.href} className={cls}>
       {props.children}
@@ -106,10 +99,11 @@ export function List(props: { children: ReactNode; label?: string; testId?: stri
   )
 }
 
+/** A row's icon: plain, in a fixed 24px column, coloured only when it carries a state. */
 export function Tile({ icon: Icon, tone = "neutral" }: { icon: LucideIcon; tone?: Tone }) {
   return (
-    <span className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${tiles[tone]}`} aria-hidden="true">
-      <Icon className="size-4" strokeWidth={1.75} />
+    <span className={`flex w-6 shrink-0 justify-center ${toneText[tone]}`} aria-hidden="true">
+      <Icon className="size-5" strokeWidth={1.75} />
     </span>
   )
 }
@@ -138,14 +132,14 @@ export function Row(props: {
     <>
       {props.lead ?? (props.icon ? <Tile icon={props.icon} tone={props.tone} /> : null)}
       <span className="min-w-0 flex-1">
-        <span className={`line-clamp-2 block text-[15px] font-medium leading-snug ${strong}`}>{props.title}</span>
-        {props.subtitle ? <span className={`mt-0.5 block text-[13px] leading-snug ${muted}`}>{props.subtitle}</span> : null}
+        <span className={`line-clamp-2 block text-[16px] leading-[22px] ${strong}`}>{props.title}</span>
+        {props.subtitle ? <span className={`mt-0.5 block text-[14px] leading-5 ${muted}`}>{props.subtitle}</span> : null}
       </span>
       {props.trailing}
-      {props.href || props.onClick ? <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-zinc-400 dark:text-zinc-500" /> : null}
+      {props.href || props.onClick ? <ChevronRight aria-hidden="true" className={`size-4 shrink-0 ${muted}`} /> : null}
     </>
   )
-  const cls = `flex min-h-12 w-full items-center gap-3 px-3.5 py-2.5 text-left ${focus}`
+  const cls = `flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left ${focus}`
   return (
     <Wrap data-testid={props.testId}>
       {props.href ? (
@@ -166,7 +160,7 @@ export function Row(props: {
 
 export function Tag({ tone = "neutral", children }: { tone?: Tone; children: ReactNode }) {
   return (
-    <span className={`inline-flex h-5 shrink-0 items-center rounded-full px-2 text-[12px] font-medium whitespace-nowrap ${tiles[tone]}`}>
+    <span className={`inline-flex h-6 shrink-0 items-center rounded-full bg-kit-muted px-2.5 text-[12px] font-medium whitespace-nowrap ${toneText[tone]}`}>
       {children}
     </span>
   )
@@ -176,7 +170,7 @@ export function Tag({ tone = "neutral", children }: { tone?: Tone; children: Rea
 export function Segmented<V extends string>(props: { label: string; value: V; options: { value: V; label: string; icon?: LucideIcon }[]; onChange: (value: V) => void }) {
   const pill = useId()
   return (
-    <div role="group" aria-label={props.label} className="flex rounded-full bg-zinc-100 p-1 dark:bg-zinc-900 dark:ring-1 dark:ring-white/[0.06]">
+    <div role="group" aria-label={props.label} className="flex rounded-xl bg-kit-secondary p-1">
       {props.options.map((o) => {
         const on = o.value === props.value
         const Icon = o.icon
@@ -186,13 +180,13 @@ export function Segmented<V extends string>(props: { label: string; value: V; op
             type="button"
             aria-pressed={on}
             onClick={() => props.onChange(o.value)}
-            className={`relative flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full text-[14px] font-medium transition-colors duration-150 ${on ? strong : `${muted} hover:text-zinc-900 dark:hover:text-zinc-100`} outline-none focus-visible:ring-2 focus-visible:ring-zinc-400`}
+            className={`relative flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg text-[14px] font-medium transition-colors duration-150 ${on ? strong : muted} outline-none focus-visible:ring-2 focus-visible:ring-kit-ring`}
           >
             {on ? (
               <motion.span
                 layoutId={pill}
                 aria-hidden="true"
-                className="absolute inset-0 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.08)] ring-1 ring-black/[0.04] dark:bg-zinc-700 dark:ring-white/[0.06]"
+                className="absolute inset-0 rounded-lg border border-kit-border bg-kit-card"
                 transition={{ type: "spring", stiffness: 420, damping: 38 }}
               />
             ) : null}
@@ -212,7 +206,7 @@ export function SearchField(props: { id: string; label: string; placeholder: str
       <label htmlFor={props.id} className="sr-only">
         {props.label}
       </label>
-      <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-zinc-400" />
+      <SearchIcon aria-hidden="true" className={`pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 ${muted}`} />
       <input
         id={props.id}
         type="search"
@@ -220,7 +214,7 @@ export function SearchField(props: { id: string; label: string; placeholder: str
         placeholder={props.placeholder}
         value={props.value}
         onChange={(event) => props.onChange(event.target.value)}
-        className={`h-11 w-full rounded-full bg-zinc-100 pr-4 pl-10 text-[15px] ${strong} placeholder:text-zinc-400 outline-none ring-1 ring-transparent transition-shadow focus:ring-zinc-300 dark:bg-zinc-900 dark:ring-white/[0.06] dark:focus:ring-zinc-600`}
+        className={`h-11 w-full rounded-xl border border-transparent bg-kit-muted pr-4 pl-10 text-[16px] ${strong} placeholder:text-kit-muted-fg outline-none transition-colors focus:border-kit-ring`}
       />
     </div>
   )
@@ -230,14 +224,14 @@ export function SearchField(props: { id: string; label: string; placeholder: str
 export function Stat(props: { href: string; icon: LucideIcon; tone?: Tone; value: number; label: string; testId?: string }) {
   const Icon = props.icon
   return (
-    <a href={props.href} data-testid={props.testId} className={`${card} ${press} flex flex-col gap-3 p-3.5 ${focus}`}>
+    <a href={props.href} data-testid={props.testId} className={`${card} ${press} flex flex-col gap-3 p-4 ${focus}`}>
       <span className="flex items-center justify-between">
-        <Icon aria-hidden="true" className={`size-4 ${toneText[props.tone ?? "neutral"]}`} strokeWidth={1.75} />
-        <ChevronRight aria-hidden="true" className="size-4 text-zinc-400 dark:text-zinc-500" />
+        <Icon aria-hidden="true" className={`size-5 ${toneText[props.tone ?? "neutral"]}`} strokeWidth={1.75} />
+        <ChevronRight aria-hidden="true" className={`size-4 ${muted}`} />
       </span>
       <span>
-        <span className={`block text-[22px] font-semibold leading-none tabular-nums tracking-tight ${strong}`}>{props.value}</span>
-        <span className={`mt-1.5 block text-[13px] ${muted}`}>{props.label}</span>
+        <span className={`block text-[30px] leading-9 font-semibold tracking-[-0.8px] tabular-nums ${strong}`}>{props.value}</span>
+        <span className={`block text-[14px] leading-5 ${muted}`}>{props.label}</span>
       </span>
     </a>
   )
@@ -252,11 +246,11 @@ export function Progress(props: { on: boolean[]; label: string; caption?: string
         {props.on.map((value, i) => (
           <span
             key={i}
-            className={`h-1 flex-1 rounded-full ${i <= last && value ? "bg-zinc-900 dark:bg-zinc-100" : i <= last ? "bg-zinc-400 dark:bg-zinc-500" : "bg-zinc-200 dark:bg-zinc-800"}`}
+            className={`h-1 flex-1 rounded-full ${i <= last && value ? "bg-kit-fg" : i <= last ? "bg-kit-muted-fg" : "bg-kit-muted"}`}
           />
         ))}
       </div>
-      {props.caption ? <span className={`truncate text-[13px] ${muted}`}>{props.caption}</span> : null}
+      {props.caption ? <span className={`truncate text-[14px] ${muted}`}>{props.caption}</span> : null}
     </div>
   )
 }
@@ -265,10 +259,10 @@ export function Progress(props: { on: boolean[]; label: string; caption?: string
 export function Empty(props: { icon: LucideIcon; title: string; body: string; children?: ReactNode }) {
   return (
     <div className={`${card} flex flex-col items-center gap-3 px-6 py-10 text-center`}>
-      <Tile icon={props.icon} />
+      <props.icon aria-hidden="true" className={`size-8 ${muted}`} strokeWidth={1.5} />
       <div>
-        <p className={`text-[15px] font-medium ${strong}`}>{props.title}</p>
-        <p className={`mt-1 text-[14px] ${muted}`}>{props.body}</p>
+        <p className={`text-[18px] leading-6 font-semibold ${strong}`}>{props.title}</p>
+        <p className={`mt-1 text-[14px] leading-5 ${muted}`}>{props.body}</p>
       </div>
       {props.children}
     </div>
@@ -320,7 +314,7 @@ export function Fold(props: { label: string; children: ReactNode }) {
   const id = useId()
   return (
     <div>
-      <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} className={`flex min-h-11 items-center gap-1 text-[13px] font-medium ${strong}`}>
+      <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} className={`flex min-h-11 items-center gap-1 text-[14px] font-medium ${strong}`}>
         <ChevronRight aria-hidden="true" className={`size-4 transition-transform duration-150 ${open ? "rotate-90" : ""}`} />
         {props.label}
       </button>
@@ -338,21 +332,21 @@ export function KV(props: { rows: { label: ReactNode; value: ReactNode }[]; labe
   return (
     <dl className={`${card} ${divide} overflow-hidden`} aria-label={props.label}>
       {props.rows.map((row, i) => (
-        <div key={i} className="flex min-h-11 items-baseline justify-between gap-4 px-3.5 py-2.5">
-          <dt className={`shrink-0 text-[14px] ${muted}`}>{row.label}</dt>
-          <dd className={`min-w-0 text-right text-[14px] font-medium tabular-nums break-words ${strong}`}>{row.value}</dd>
+        <div key={i} className="flex min-h-12 items-baseline justify-between gap-4 px-4 py-3">
+          <dt className={`shrink-0 text-[16px] ${muted}`}>{row.label}</dt>
+          <dd className={`min-w-0 text-right text-[16px] tabular-nums break-words ${strong}`}>{row.value}</dd>
         </div>
       ))}
     </dl>
   )
 }
 
-/** KokonutUI inline alert: a tinted tile and a sentence, in a card; never a coloured band. */
+/** An inline alert: the state's icon and a sentence, in a card; never a coloured band. */
 export function Note(props: { icon: LucideIcon; tone?: Tone; children: ReactNode; role?: "status" | "alert" }) {
   return (
-    <div className={`${card} flex items-start gap-3 p-3.5`} role={props.role}>
+    <div className={`${card} flex items-start gap-3 p-4`} role={props.role}>
       <Tile icon={props.icon} tone={props.tone ?? "neutral"} />
-      <div className={`min-w-0 flex-1 pt-1 text-[14px] leading-snug ${strong}`}>{props.children}</div>
+      <div className={`min-w-0 flex-1 text-[16px] leading-[22px] ${strong}`}>{props.children}</div>
     </div>
   )
 }
@@ -367,11 +361,11 @@ export function Switch(props: { id?: string; checked: boolean; onChange: (on: bo
       aria-checked={props.checked}
       aria-labelledby={props.labelledBy}
       onClick={() => props.onChange(!props.checked)}
-      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-150 ${props.checked ? "bg-zinc-900 dark:bg-zinc-100" : "bg-zinc-200 dark:bg-zinc-700"} outline-none focus-visible:ring-2 focus-visible:ring-zinc-400`}
+      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-150 ${props.checked ? "bg-kit-primary" : "bg-kit-input"} outline-none focus-visible:ring-2 focus-visible:ring-kit-ring focus-visible:ring-offset-2 focus-visible:ring-offset-kit-bg`}
     >
       <motion.span
         aria-hidden="true"
-        className="absolute top-0.5 left-0.5 size-6 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.2)] dark:bg-zinc-900"
+        className="absolute top-0.5 left-0.5 size-6 rounded-full bg-kit-primary-fg"
         animate={{ x: props.checked ? 20 : 0 }}
         transition={{ type: "spring", stiffness: 520, damping: 38 }}
       />
@@ -382,12 +376,12 @@ export function Switch(props: { id?: string; checked: boolean; onChange: (on: bo
 /** One settings line inside a card: what it is, an optional hint, and its control on the right. */
 export function Setting(props: { id: string; title: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-14 items-center justify-between gap-4 px-3.5 py-3">
+    <div className="flex min-h-14 items-center justify-between gap-4 px-4 py-3">
       <div className="min-w-0">
-        <p id={props.id} className={`text-[15px] font-medium ${strong}`}>
+        <p id={props.id} className={`text-[16px] leading-[22px] ${strong}`}>
           {props.title}
         </p>
-        {props.hint ? <p className={`mt-0.5 text-[13px] ${muted}`}>{props.hint}</p> : null}
+        {props.hint ? <p className={`mt-0.5 text-[14px] leading-5 ${muted}`}>{props.hint}</p> : null}
       </div>
       {props.children}
     </div>

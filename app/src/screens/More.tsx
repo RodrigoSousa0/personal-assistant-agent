@@ -83,17 +83,17 @@ function ProfileCard() {
   const waiting = needs ?? 0
   // KokonutUI account card: who it is with its state on the avatar's edge, then a footer row.
   return (
-    <a href={hrefFor("more", "status")} className={`${card} block overflow-hidden transition-colors active:bg-zinc-50 dark:active:bg-white/[0.03]`} data-testid="more-profile">
+    <a href={hrefFor("more", "status")} className={`${card} block overflow-hidden transition-colors active:bg-kit-muted`} data-testid="more-profile">
       <span className="flex items-center gap-3 p-4">
-        <span className="relative grid size-11 shrink-0 place-items-center rounded-full bg-zinc-900 text-[17px] font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900" aria-hidden="true">
+        <span className="relative grid size-11 shrink-0 place-items-center rounded-full bg-kit-primary text-[17px] font-semibold text-kit-primary-fg" aria-hidden="true">
           J
-          <span className={`absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2 ring-white dark:ring-zinc-900 ${running ? "bg-emerald-500" : "bg-amber-500"}`} />
+          <span className={`absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2 ring-kit-bg ${running ? "bg-emerald-500" : "bg-amber-500"}`} />
         </span>
         <span className="min-w-0 flex-1">
           <span className={`block text-[16px] font-semibold ${strong}`} translate="no">
             {t("appName")}
           </span>
-          <span className={`block text-[13px] ${muted}`}>
+          <span className={`block text-[14px] ${muted}`}>
             {me.data ? (
               <>
                 {me.data.run_state === "running" ? t("barRunning") : t("barStopped")}
@@ -106,7 +106,7 @@ function ProfileCard() {
           </span>
         </span>
       </span>
-      <span className={`flex min-h-11 items-center justify-between gap-3 border-t border-black/[0.06] px-4 text-[13px] dark:border-white/[0.06] ${muted}`}>
+      <span className={`flex min-h-11 items-center justify-between gap-3 border-t border-kit-border px-4 text-[14px] ${muted}`}>
         <span className="min-w-0 truncate">{waiting === 0 ? t("caughtUp") : waiting === 1 ? t("todaySummaryOne") : t("todaySummaryMany", { n: waiting })}</span>
         <span className={`flex shrink-0 items-center gap-0.5 font-medium ${strong}`}>
           {t("moreStatus")}
@@ -677,7 +677,7 @@ function AboutScreen() {
 // ------------------------------------------------------------------ phone sub-pages, on the kit
 
 const sourceTone = { ok: "positive", paused: "neutral", failing: "danger", off: "neutral" } as const
-const segColour = { ok: "bg-emerald-500", paused: "bg-zinc-400 dark:bg-zinc-500", failing: "bg-red-500", off: "bg-zinc-200 dark:bg-zinc-700" } as const
+const segColour = { ok: "bg-emerald-500", paused: "bg-kit-muted-fg", failing: "bg-red-500", off: "bg-kit-input" } as const
 
 /** A phone's pushed page: the way back, its large title, then its groups 24px apart. */
 function Sub(props: { title: string; intro?: string; children: ReactNode }) {
@@ -698,11 +698,11 @@ function FixSteps({ fix }: { fix: { command: string | null; note: string | null 
   const { t } = useI18n()
   return (
     <div className="mt-1">
-      <p className={`text-[13px] ${muted}`}>{t("fixOnComputer")}</p>
+      <p className={`text-[14px] ${muted}`}>{t("fixOnComputer")}</p>
       <Fold label={t("details")}>
         <div className="flex flex-col gap-1.5">
           {fix.map((f, i) => (
-            <span key={i} className={`flex flex-wrap items-center gap-2 text-[13px] ${strong}`}>
+            <span key={i} className={`flex flex-wrap items-center gap-2 text-[14px] ${strong}`}>
               {f.command ? (
                 <code className="jc-code" translate="no">
                   {f.command}
@@ -773,7 +773,7 @@ function PhoneStatus() {
                     <p className={`px-1 text-[14px] ${muted}`}>{t(data.evidence.state === "not_run" ? "testedNotRun" : "testedUnavailable")}</p>
                   ) : (
                     <>
-                      <p className={`px-1 text-[13px] ${muted}`}>
+                      <p className={`px-1 text-[14px] ${muted}`}>
                         {t("testedOn", { date: formatDay(data.evidence.run_date, zone, language), runs: data.evidence.runs, model: data.evidence.model })}
                       </p>
                       {data.evidence.conditions.map((c) => (
@@ -825,7 +825,7 @@ function PhoneSources() {
           return (
             <div className="flex flex-col gap-6">
               <section className={`${card} flex flex-col gap-3 p-4`} aria-label={t("moreSources")} data-testid="source-health">
-                <p className={`text-[15px] font-medium ${strong}`}>{t("sourcesSummary", { ok, total: data.sources.length })}</p>
+                <p className={`text-[16px] font-medium ${strong}`}>{t("sourcesSummary", { ok, total: data.sources.length })}</p>
                 <div className="flex h-2 gap-1" aria-hidden="true">
                   {sorted.map((x, i) => (
                     <motion.span
@@ -837,7 +837,7 @@ function PhoneSources() {
                     />
                   ))}
                 </div>
-                <ul className={`flex flex-wrap gap-x-4 gap-y-1 text-[13px] ${muted}`}>
+                <ul className={`flex flex-wrap gap-x-4 gap-y-1 text-[14px] ${muted}`}>
                   {stateOrder.map((state) => {
                     const n = data.sources.filter((x) => x.state === state).length
                     return n === 0 ? null : (
@@ -867,7 +867,7 @@ function PhoneSources() {
                         {x.problem ? <span className={`block ${strong}`}>{x.problem}</span> : null}
                       </>
                     }
-                    trailing={<span className={`shrink-0 text-[13px] font-medium ${toneText[sourceTone[x.state]]}`}>{t(sourceKeys[x.state])}</span>}
+                    trailing={<span className={`shrink-0 text-[14px] font-medium ${toneText[sourceTone[x.state]]}`}>{t(sourceKeys[x.state])}</span>}
                     after={x.fix ? <div className="-mt-1 pr-3.5 pb-3 pl-[58px]"><FixSteps fix={[{ command: x.fix, note: null }]} /></div> : null}
                   />
                 ))}
@@ -903,7 +903,7 @@ function PhoneSettings() {
         </Setting>
       </div>
       <Section title={t("signOut")}>
-        <p className={`px-1 text-[13px] ${muted}`}>{t("signOutHint")}</p>
+        <p className={`px-1 text-[14px] ${muted}`}>{t("signOutHint")}</p>
         <button type="button" className={`${btn.danger} w-full`} onClick={() => void signOut(false)}>
           {t("signOut")}
         </button>
@@ -930,8 +930,8 @@ function PhoneAbout() {
                 { label: t("zone"), value: data.zone },
               ]}
             />
-            <p className={`px-1 text-[13px] ${muted}`}>{t("chHistoryNote")}</p>
-            {data.minimal_replies ? <p className={`px-1 text-[13px] ${muted}`}>{t("hiddenNote")}</p> : null}
+            <p className={`px-1 text-[14px] ${muted}`}>{t("chHistoryNote")}</p>
+            {data.minimal_replies ? <p className={`px-1 text-[14px] ${muted}`}>{t("hiddenNote")}</p> : null}
           </div>
         )}
       </DataView>
@@ -951,10 +951,10 @@ function PhoneBrowser() {
             <KitRow key={key} title={t(key)} />
           ))}
         </KitList>
-        <p className={`px-1 text-[13px] ${muted}`}>{t("browserNothing")}</p>
+        <p className={`px-1 text-[14px] ${muted}`}>{t("browserNothing")}</p>
       </Section>
       <Section title={t("signOutClear")}>
-        <p className={`px-1 text-[13px] ${muted}`}>
+        <p className={`px-1 text-[14px] ${muted}`}>
           {t("browserForget")}{" "}
           <code className="jc-code" translate="no">
             /forget chat

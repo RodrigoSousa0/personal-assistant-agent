@@ -76,11 +76,11 @@ export function merge(lists: Turn[][]): Turn[] {
 // A phone's thread, on the kit: the owner's words in a filled bubble on the right, John's answer
 // as plain text beside a small mark, sources as quiet chips.
 const k = {
-  bubble: "max-w-[85%] rounded-2xl rounded-br-md bg-zinc-900 px-3.5 py-2 text-[15px] leading-snug text-white break-words whitespace-pre-wrap dark:bg-zinc-100 dark:text-zinc-900",
+  bubble: "max-w-[85%] rounded-xl rounded-br-md bg-kit-primary px-3.5 py-2 text-[16px] leading-snug text-kit-primary-fg break-words whitespace-pre-wrap",
   answer: "flex items-start gap-2.5",
-  mark: "grid size-7 shrink-0 place-items-center rounded-full bg-zinc-100 text-[13px] font-semibold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200",
-  cite: "inline-flex min-h-8 items-center gap-1.5 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 [&>svg]:size-3.5",
-  meta: `text-[13px] ${kit.muted}`,
+  mark: "grid size-7 shrink-0 place-items-center rounded-full bg-kit-muted text-[14px] font-semibold text-kit-fg",
+  cite: "inline-flex min-h-8 items-center gap-1.5 rounded-full bg-kit-muted px-3 text-[14px] text-kit-fg [&>svg]:size-3.5",
+  meta: `text-[14px] ${kit.muted}`,
 }
 
 function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
@@ -97,7 +97,7 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
           {phone ? (
             <span className="flex h-7 items-center gap-1" role="status" aria-label={t("typing")}>
               {[0, 1, 2].map((i) => (
-                <span key={i} className="size-1.5 animate-pulse rounded-full bg-zinc-400" style={{ animationDelay: `${i * 160}ms` }} />
+                <span key={i} className="size-1.5 animate-pulse rounded-full bg-kit-muted-fg" style={{ animationDelay: `${i * 160}ms` }} />
               ))}
             </span>
           ) : (
@@ -138,7 +138,7 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
         <p
           className={
             phone
-              ? `pt-0.5 text-[15px] leading-relaxed break-words whitespace-pre-wrap ${turn.state === "answered" ? kit.strong : kit.muted}`
+              ? `pt-0.5 text-[16px] leading-relaxed break-words whitespace-pre-wrap ${turn.state === "answered" ? kit.strong : kit.muted}`
               : `break-words whitespace-pre-wrap${turn.state === "answered" ? " text-ink" : " text-ink-muted"}`
           }
         >
@@ -193,7 +193,7 @@ function LocalReply({ entry }: { entry: LocalEntry }) {
           J
         </span>
         <div className="hy-stack min-w-0 gap-3">
-          <p className={phone ? `pt-0.5 text-[15px] leading-relaxed break-words whitespace-pre-wrap ${entry.executed ? kit.strong : kit.muted}` : `break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
+          <p className={phone ? `pt-0.5 text-[16px] leading-relaxed break-words whitespace-pre-wrap ${entry.executed ? kit.strong : kit.muted}` : `break-words whitespace-pre-wrap${entry.executed ? "" : " text-ink-muted"}`}>
             <bdi>{entry.heldId && !held && confirmations.data ? t("refAlreadyDecided") : entry.reply}</bdi>
           </p>
           {held ? <ConfirmationCard item={held} /> : null}
@@ -230,7 +230,7 @@ function Welcome({ children }: { children: ReactNode }) {
   if (useLayout() === "phone")
     return (
       <div className="flex flex-col items-center gap-3 px-6 pt-16 pb-6 text-center">
-        <span className="grid size-12 place-items-center rounded-full bg-zinc-900 text-[18px] font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900" aria-hidden="true">
+        <span className="grid size-12 place-items-center rounded-full bg-kit-primary text-[18px] font-semibold text-kit-primary-fg" aria-hidden="true">
           J
         </span>
         <p className={`text-[17px] font-semibold ${kit.strong}`}>{t("chatWelcome")}</p>
@@ -418,7 +418,7 @@ export function ChatScreen() {
               <button
                 key={key}
                 type="button"
-                className={phone ? `h-9 shrink-0 rounded-full bg-white px-3.5 text-[14px] whitespace-nowrap ring-1 ring-black/[0.08] disabled:opacity-40 dark:bg-zinc-900 dark:ring-white/[0.1] ${kit.strong}` : "shrink-0"}
+                className={phone ? `h-9 shrink-0 rounded-full bg-kit-card px-3.5 text-[14px] whitespace-nowrap ring-1 ring-kit-border disabled:opacity-40 ${kit.strong}` : "shrink-0"}
                 disabled={!on || chat.sending}
                 aria-describedby={on ? undefined : note}
                 onClick={() => {
@@ -445,7 +445,7 @@ export function ChatScreen() {
               value={text}
               disabled={!on}
               aria-describedby={on ? undefined : note}
-              className={phone ? `min-h-10 flex-1 resize-none bg-transparent py-2 text-[15px] outline-none placeholder:text-zinc-400 ${kit.strong}` : "min-h-11 md:min-h-12"}
+              className={phone ? `min-h-10 flex-1 resize-none bg-transparent py-2 text-[16px] outline-none placeholder:text-kit-muted-fg ${kit.strong}` : "min-h-11 md:min-h-12"}
               autoComplete="off"
               onChange={(event) => {
                 setText(event.target.value)
@@ -458,7 +458,7 @@ export function ChatScreen() {
               <Tip label={t("send")} shortcut="Enter" align="end" side="top">
                 <button
                   type="submit"
-                  className={phone ? "grid size-9 shrink-0 place-items-center rounded-full bg-zinc-900 text-white transition-transform active:scale-95 disabled:opacity-30 dark:bg-zinc-100 dark:text-zinc-900 [&>svg]:size-4" : "hy-btn hy-btn--primary jc-send"}
+                  className={phone ? "grid size-9 shrink-0 place-items-center rounded-full bg-kit-primary text-kit-primary-fg transition-transform active:scale-95 disabled:opacity-30 [&>svg]:size-4" : "hy-btn hy-btn--primary jc-send"}
                   disabled={!on || chat.sending || text.trim() === ""}
                   aria-describedby={on ? undefined : note}
                   aria-label={t("send")}

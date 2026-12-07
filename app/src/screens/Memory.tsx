@@ -25,7 +25,7 @@ const MAIL_PROVIDERS: ReadonlySet<string> = new Set(["gmail", "fake_mail", "mail
 
 const small = "hy-btn hy-btn--sm min-h-12 min-w-12 md:min-h-8 md:min-w-0"
 const square = "hy-btn hy-btn--ghost hy-btn--icon hy-btn--sm size-12 md:size-8"
-const menuItem = `flex min-h-11 w-full items-center rounded-xl px-3 text-left text-[14px] ${strong} hover:bg-zinc-100 focus-visible:bg-zinc-100 outline-none dark:hover:bg-white/[0.06] dark:focus-visible:bg-white/[0.06]`
+const menuItem = `flex min-h-11 w-full items-center rounded-xl px-3 text-left text-[14px] ${strong} hover:bg-kit-muted focus-visible:bg-kit-muted outline-none`
 
 /** A note cut to `max` characters, by code point so an emoji is never cut in half. */
 function shortNote(text: string, max: number): string {
@@ -196,7 +196,7 @@ function NoteMenu(props: {
       <button
         ref={props.buttonRef}
         type="button"
-        className={phone ? `grid size-11 place-items-center rounded-full ${muted} hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-white/[0.06]` : square}
+        className={phone ? `grid size-11 place-items-center rounded-full ${muted} hover:bg-kit-muted disabled:opacity-40` : square}
         disabled={props.disabled}
         aria-label={t("noteMenu", { note: shortNote(props.note.text ?? t("hidden"), 40) })}
         aria-haspopup="menu"
@@ -345,7 +345,7 @@ function useDay(): (value: string) => string {
 function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
   const { t, language, zone } = useI18n()
   const phone = useLayout() === "phone"
-  const facts = phone ? `flex flex-wrap gap-x-2 gap-y-0.5 text-[13px] ${muted}` : "jc-facts"
+  const facts = phone ? `flex flex-wrap gap-x-2 gap-y-0.5 text-[14px] ${muted}` : "jc-facts"
   const Badge = phone ? Word : Pill
   if (item.kind === "note") {
     const note = item.note
@@ -403,7 +403,7 @@ function ItemRow({ item }: { item: Item }) {
   const panel = useId()
   const phone = useLayout() === "phone"
   const origin = (
-    <div id={panel} className={phone ? "flex flex-col gap-2 border-l-2 border-zinc-200 pl-3 dark:border-zinc-700" : "hy-stack gap-2 border-l-2 border-line pl-3"} data-testid="item-origin">
+    <div id={panel} className={phone ? "flex flex-col gap-2 border-l-2 border-kit-border pl-3" : "hy-stack gap-2 border-l-2 border-line pl-3"} data-testid="item-origin">
       <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
       <ItemFacts item={item} />
     </div>
@@ -414,7 +414,7 @@ function ItemRow({ item }: { item: Item }) {
     return (
       <li className="flex items-start gap-1 py-2.5 pr-1.5 pl-3.5" data-testid={item.kind}>
         <div className="min-w-0 flex-1 py-0.5">
-          <p className={`text-[15px] font-medium leading-snug ${strong}`}>
+          <p className={`text-[16px] font-medium leading-snug ${strong}`}>
             <Text value={itemTitle(item, t, day)} />
           </p>
           <div className="mt-0.5">
@@ -438,7 +438,7 @@ function ItemRow({ item }: { item: Item }) {
         {item.kind === "note" ? <NoteActions note={item.note} /> : null}
         <button
           type="button"
-          className={`grid size-11 shrink-0 place-items-center rounded-full ${muted} hover:bg-zinc-100 dark:hover:bg-white/[0.06]`}
+          className={`grid size-11 shrink-0 place-items-center rounded-full ${muted} hover:bg-kit-muted`}
           aria-expanded={open}
           aria-controls={panel}
           aria-label={t("whereFrom")}
@@ -477,8 +477,8 @@ function Panel(props: { id: string; title: string; count?: number; hint?: string
   if (useLayout() === "phone")
     return (
       <Section title={props.title} count={props.count}>
-        {props.hint ? <p className={`-mt-1 px-1 text-[13px] ${muted}`}>{props.hint}</p> : null}
-        <div className={`${card} overflow-hidden [&>ul>li+li]:border-t [&>ul>li+li]:border-black/[0.06] dark:[&>ul>li+li]:border-white/[0.06]`}>{props.children}</div>
+        {props.hint ? <p className={`-mt-1 px-1 text-[14px] ${muted}`}>{props.hint}</p> : null}
+        <div className={`${card} overflow-hidden [&>ul>li+li]:border-t [&>ul>li+li]:border-kit-border`}>{props.children}</div>
       </Section>
     )
   return (

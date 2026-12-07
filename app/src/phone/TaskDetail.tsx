@@ -30,7 +30,7 @@ function Pass({ o }: { o: FlightOption }) {
   return (
     <li className={`${card} overflow-hidden`} data-testid="flight-option">
       <div className="flex flex-col gap-3 p-3.5">
-        <p className={`flex items-center gap-2 text-[13px] ${muted}`}>
+        <p className={`flex items-center gap-2 text-[14px] ${muted}`}>
           <Plane aria-hidden="true" className="size-3.5" />
           <span className="min-w-0 flex-1 truncate">
             <Text value={o.provider} />
@@ -41,7 +41,7 @@ function Pass({ o }: { o: FlightOption }) {
           {end(o.from, o.departure_at)}
           <div className="flex flex-col items-center pt-1.5" aria-hidden="true">
             <span className={`text-[12px] tabular-nums ${muted}`}>{formatDuration(o.duration_minutes)}</span>
-            <span className="mt-1 h-px w-12 bg-zinc-300 dark:bg-zinc-700" />
+            <span className="mt-1 h-px w-12 bg-kit-input" />
             <span className={`mt-1 text-[12px] ${muted}`}>{stops}</span>
           </div>
           {end(o.to, o.arrival_at, true)}
@@ -50,8 +50,8 @@ function Pass({ o }: { o: FlightOption }) {
           {o.from} {t("flightTo")} {o.to}, {formatDuration(o.duration_minutes)}, {stops}
         </p>
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-dashed border-zinc-200 px-3.5 py-2.5 dark:border-white/[0.1]">
-        <span className={`min-w-0 truncate text-[13px] ${muted}`}>
+      <div className="flex items-center justify-between gap-3 border-t border-dashed border-kit-border px-3.5 py-2.5">
+        <span className={`min-w-0 truncate text-[14px] ${muted}`}>
           <Text value={o.baggage} />
         </span>
         <span className={`text-[16px] font-semibold tabular-nums ${strong}`}>{formatMoney(o.price.minor, o.price.currency, language)}</span>
@@ -70,7 +70,7 @@ export function PhoneFlights({ options }: { options: FlightOption[] }) {
           <Pass key={n} o={o} />
         ))}
       </ul>
-      <p className={`px-1 text-[13px] ${muted}`}>{t("nothingBooked")}</p>
+      <p className={`px-1 text-[14px] ${muted}`}>{t("nothingBooked")}</p>
     </div>
   )
 }
@@ -82,7 +82,7 @@ function ActionLine({ entry }: { entry: Action }) {
   return (
     <li className="flex flex-col gap-1">
       <span className={`text-[14px] ${strong}`}>{entry.label}</span>
-      <span className="text-[13px]">
+      <span className="text-[14px]">
         <span className={`font-medium ${toneText[outcome.tone ?? "neutral"]}`}>{outcome.text}</span>
         <time className={`ml-2 text-[12px] whitespace-nowrap ${muted}`} dateTime={entry.at}>
           {formatInstant(entry.at, zone, language)}
@@ -94,7 +94,7 @@ function ActionLine({ entry }: { entry: Action }) {
         </span>
       ) : null}
       {witness ? (
-        <span className={`text-[13px] font-medium ${toneText[witness.state === "match" ? "positive" : "danger"]}`} data-testid="witness">
+        <span className={`text-[14px] font-medium ${toneText[witness.state === "match" ? "positive" : "danger"]}`} data-testid="witness">
           {t(witness.state === "match" ? "approvedFromPhone" : "differsFromApproved", { code: witness.approved })}
         </span>
       ) : null}
@@ -120,12 +120,12 @@ function Steps({ detail }: { detail: Detail }) {
           return (
             <li key={key} className="relative flex gap-3 pb-5 last:pb-0" data-phase={key} data-state={state}>
               {i < phaseKeys.length - 1 ? (
-                <span className={`absolute top-6 bottom-0 left-[11px] w-px ${lit[i + 1] ? "bg-zinc-900 dark:bg-zinc-100" : "bg-zinc-200 dark:bg-zinc-800"}`} aria-hidden="true" />
+                <span className={`absolute top-6 bottom-0 left-[11px] w-px ${lit[i + 1] ? "bg-kit-primary" : "bg-kit-input"}`} aria-hidden="true" />
               ) : null}
               <span
                 className={`relative z-[1] mt-px flex size-6 shrink-0 items-center justify-center rounded-full ${
-                  done ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900" : "bg-white ring-1 ring-zinc-300 dark:bg-zinc-900 dark:ring-zinc-700"
-                } ${state === "now" ? "ring-4 ring-zinc-900/10 dark:ring-white/10" : ""}`}
+                  done ? "bg-kit-primary text-kit-primary-fg" : "bg-kit-card ring-1 ring-kit-input"
+                } ${state === "now" ? "ring-4 ring-kit-fg/10" : ""}`}
                 aria-hidden="true"
               >
                 {done ? <Check className="size-3.5" strokeWidth={2.5} /> : null}
@@ -141,11 +141,11 @@ function Steps({ detail }: { detail: Detail }) {
                     <span className={`shrink-0 text-[12px] ${toneText.warning}`}>{t("phaseOpen")}</span>
                   ) : null}
                 </div>
-                {state === "off" ? <p className={`mt-0.5 text-[13px] ${muted}`}>{t(hints[i] ?? "phaseNone")}</p> : null}
+                {state === "off" ? <p className={`mt-0.5 text-[14px] ${muted}`}>{t(hints[i] ?? "phaseNone")}</p> : null}
                 {i === 0
                   ? entries.map((e, n) =>
                       e.kind === "noticed" ? (
-                        <blockquote key={n} className="mt-2 border-l-2 border-zinc-200 pl-3 dark:border-zinc-700">
+                        <blockquote key={n} className="mt-2 border-l-2 border-kit-border pl-3">
                           <p className={`text-[14px] ${strong}`}>
                             {e.dropped ? <span className={muted}>{t("textRemoved")}</span> : <>“<Text value={e.quote} />”</>}
                           </p>
@@ -160,7 +160,7 @@ function Steps({ detail }: { detail: Detail }) {
                   <ul className="mt-1.5 flex flex-col gap-1">
                     {entries.map((e, n) =>
                       e.kind === "history" ? (
-                        <li key={n} className={`flex justify-between gap-3 text-[13px] ${muted}`}>
+                        <li key={n} className={`flex justify-between gap-3 text-[14px] ${muted}`}>
                           <span>
                             {reasonKeys[e.reason] ? t(reasonKeys[e.reason]!) : e.reason.replaceAll("_", " ")} · {stateLabel(t, e.state)}
                           </span>
@@ -191,7 +191,7 @@ function Steps({ detail }: { detail: Detail }) {
                   <ul className="mt-1.5 flex flex-col gap-1">
                     {entries.map((e, n) =>
                       e.kind === "action" ? (
-                        <li key={n} className={`text-[13px] ${muted}`}>
+                        <li key={n} className={`text-[14px] ${muted}`}>
                           <span className={strong}>{e.label}</span> · {e.receipt}
                         </li>
                       ) : null,
@@ -204,11 +204,11 @@ function Steps({ detail }: { detail: Detail }) {
         })}
       </ol>
       {reminders.length > 0 ? (
-        <div className={`mt-4 flex gap-3 border-t border-zinc-100 pt-4 dark:border-white/[0.06]`}>
+        <div className={`mt-4 flex gap-3 border-t border-kit-border pt-4`}>
           <Bell aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${muted}`} />
           <div className="min-w-0 flex-1">
             <h3 className={`text-[14px] font-medium ${strong}`}>{t("remindersTitle")}</h3>
-            <ul className={`mt-1 flex flex-col gap-1 text-[13px] ${muted}`}>
+            <ul className={`mt-1 flex flex-col gap-1 text-[14px] ${muted}`}>
               {reminders.map((r, n) => (
                 <li key={n} className="flex justify-between gap-3">
                   {r.state === "pending" ? (
@@ -249,7 +249,7 @@ export function PhoneTaskBody({ detail, awaiting }: { detail: Detail; awaiting: 
           {[why.due, stateLabel(t, why.state)].filter(Boolean).join(" · ")}
         </p>
         {closes ? (
-          <p className={`text-[13px] ${muted}`} data-testid="closes-when">
+          <p className={`text-[14px] ${muted}`} data-testid="closes-when">
             {t(closes)}
           </p>
         ) : null}
@@ -258,16 +258,16 @@ export function PhoneTaskBody({ detail, awaiting }: { detail: Detail; awaiting: 
       {why.next_step !== "" ? (
         <section className={`${card} ${divide} overflow-hidden`} aria-labelledby={`next-${why.id}`}>
           <div className="p-4">
-            <h2 id={`next-${why.id}`} className={`text-[13px] font-medium ${muted}`}>
+            <h2 id={`next-${why.id}`} className={`text-[14px] font-medium ${muted}`}>
               {t("nextStep")}
             </h2>
-            <p className={`mt-1 text-[15px] leading-snug ${strong}`}>
+            <p className={`mt-1 text-[16px] leading-snug ${strong}`}>
               <Text value={why.next_step} />
             </p>
           </div>
           {prep ? (
-            <div className="flex flex-col gap-2 bg-zinc-50/60 p-3 dark:bg-white/[0.02]" data-testid="next-prepared">
-              <p className={`px-1 text-[13px] ${muted}`}>{t("preparedFound")}</p>
+            <div className="flex flex-col gap-2 bg-kit-muted p-3" data-testid="next-prepared">
+              <p className={`px-1 text-[14px] ${muted}`}>{t("preparedFound")}</p>
               {prep.text !== null && prep.options.length === 0 ? (
                 <p className={`whitespace-pre-line px-1 text-[14px] ${strong}`}>
                   <Text value={prep.text} />
@@ -299,7 +299,7 @@ export function PhoneTaskBody({ detail, awaiting }: { detail: Detail; awaiting: 
       ) : null}
 
       <section className="flex flex-col gap-2" aria-labelledby={`story-${why.id}`}>
-        <h2 id={`story-${why.id}`} className={`px-1 text-[13px] font-medium ${muted}`}>
+        <h2 id={`story-${why.id}`} className={`px-1 text-[14px] font-medium ${muted}`}>
           {t("storyTitle")}
         </h2>
         <Steps detail={detail} />

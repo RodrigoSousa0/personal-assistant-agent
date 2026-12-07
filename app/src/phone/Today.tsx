@@ -33,10 +33,10 @@ function FocusCard({ focus, waiting, onAnswer }: { focus: Focus | null; waiting:
       <section className={`${card} flex items-center gap-3 p-4`} aria-labelledby="focus-title" data-testid="focus-card">
         <Tile icon={something ? TriangleAlert : CircleCheck} tone={something ? "warning" : "positive"} />
         <div className="min-w-0">
-          <h2 id="focus-title" className={`text-[15px] font-medium ${strong}`}>
+          <h2 id="focus-title" className={`text-[16px] font-medium ${strong}`}>
             {something ? t("focusWaitingTitle") : t("todayEmptyTitle")}
           </h2>
-          {something ? null : <p className={`text-[13px] ${muted}`}>{t("todayEmptyBody")}</p>}
+          {something ? null : <p className={`text-[14px] ${muted}`}>{t("todayEmptyBody")}</p>}
         </div>
       </section>
     )
@@ -58,11 +58,11 @@ function FocusCard({ focus, waiting, onAnswer }: { focus: Focus | null; waiting:
       <div className="flex items-start gap-3">
         <Tile icon={Icon} tone={eyebrowTone[focus.kind]} />
         <div className="min-w-0 flex-1">
-          <p className={`text-[13px] font-medium ${toneText[eyebrowTone[focus.kind]]}`}>{t(eyebrows[focus.kind])}</p>
+          <p className={`text-[14px] font-medium ${toneText[eyebrowTone[focus.kind]]}`}>{t(eyebrows[focus.kind])}</p>
           <h2 id="focus-title" className={`mt-0.5 text-[17px] font-semibold leading-snug tracking-tight ${strong}`}>
             <Text value={title} />
           </h2>
-          <p className={`mt-1 text-[13px] ${muted}`}>{focus.kind === "approval" ? <AnswerBy at={focus.approval.expires_at} /> : task ? formatDue(task, zone, language, t) : null}</p>
+          <p className={`mt-1 text-[14px] ${muted}`}>{focus.kind === "approval" ? <AnswerBy at={focus.approval.expires_at} /> : task ? formatDue(task, zone, language, t) : null}</p>
         </div>
       </div>
       {on ? <Progress on={on} label={t("rowPhaseLabel", { names: phaseKeys.filter((_, i) => on[i]).map((k) => t(k)).join(", ") || t("phaseNone") })} caption={t(phaseKeys[on.lastIndexOf(true)] ?? "phaseNone")} /> : null}
@@ -196,7 +196,7 @@ export function PhoneToday(props: {
         </Section>
       ) : null}
 
-      <p className={`pb-2 text-center text-[13px] ${muted}`}>{props.needs.length === 0 ? t("todayEmptyTitle") : t("nothingElse")}</p>
+      <p className={`pb-2 text-center text-[14px] ${muted}`}>{props.needs.length === 0 ? t("todayEmptyTitle") : t("nothingElse")}</p>
     </Page>
   )
 }

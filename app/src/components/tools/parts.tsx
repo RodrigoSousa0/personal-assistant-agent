@@ -36,7 +36,7 @@ export function ReplyText({ text }: { text: string | null }) {
   return (
     <figure className="hy-stack gap-1">
       <figcaption className={phone ? kit.label : "hy-meta"}>{t("tcReply")}</figcaption>
-      <pre className={phone ? "whitespace-pre-wrap break-words rounded-xl bg-zinc-100 p-3 text-[14px] text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100" : "hy-secondary whitespace-pre-wrap break-words rounded-lg border border-line p-3 text-ink"} role="status">
+      <pre className={phone ? "whitespace-pre-wrap break-words rounded-xl bg-kit-muted p-3 text-[14px] text-kit-fg" : "hy-secondary whitespace-pre-wrap break-words rounded-lg border border-line p-3 text-ink"} role="status">
         {text}
       </pre>
     </figure>
@@ -166,10 +166,10 @@ export function ToolSection(props: { id: string; title: string; hint?: string; c
   return (
     <section className={phone ? `${kit.card} flex flex-col gap-3 p-4` : "hy-glass hy-glass--card hy-stack max-w-3xl gap-3 p-4 md:p-5"} aria-labelledby={props.id}>
       <div className="hy-stack gap-1">
-        <h2 className={phone ? `text-[15px] font-semibold ${kit.strong}` : "hy-title"} id={props.id}>
+        <h2 className={phone ? `text-[16px] font-semibold ${kit.strong}` : "hy-title"} id={props.id}>
           {props.title}
         </h2>
-        {props.hint ? <p className={phone ? `text-[13px] ${kit.muted}` : "hy-meta"}>{props.hint}</p> : null}
+        {props.hint ? <p className={phone ? `text-[14px] ${kit.muted}` : "hy-meta"}>{props.hint}</p> : null}
       </div>
       {props.children}
     </section>

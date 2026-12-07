@@ -49,7 +49,7 @@ export function Problem({ error, text }: { error?: ApiError | null; text?: strin
 export function Done({ children }: { children: ReactNode }) {
   const phone = useLayout() === "phone"
   return (
-    <p className={phone ? "flex items-center gap-2 text-[14px] font-medium text-zinc-900 dark:text-zinc-100" : "hy-secondary flex items-center gap-2 text-ink"} role="status">
+    <p className={phone ? "flex items-center gap-2 text-[14px] font-medium text-kit-fg" : "hy-secondary flex items-center gap-2 text-ink"} role="status">
       <Check aria-hidden="true" className="size-4 shrink-0 text-positive" />
       {children}
     </p>
@@ -222,7 +222,7 @@ export function SecretField(props: { name: SecretName; label: string; hint?: str
         {props.label}
       </label>
       {props.hint ? (
-        <p className={phone ? `text-[13px] ${muted}` : "hy-field__help"} id={hintId}>
+        <p className={phone ? `text-[14px] ${muted}` : "hy-field__help"} id={hintId}>
           {props.hint}
         </p>
       ) : null}

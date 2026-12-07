@@ -308,12 +308,12 @@ function PhoneHub({ resource }: { resource: ReturnType<typeof useResource<Onboar
                         tone={state === "done" ? "positive" : state === "todo" ? "warning" : "neutral"}
                         title={t(title)}
                         subtitle={t(hint)}
-                        trailing={state ? <span className={`shrink-0 text-[13px] font-medium ${toneText[stateTone[state] ?? "neutral"]}`}>{t(stateKey[state])}</span> : null}
+                        trailing={state ? <span className={`shrink-0 text-[14px] font-medium ${toneText[stateTone[state] ?? "neutral"]}`}>{t(stateKey[state])}</span> : null}
                       />
                     )
                   })}
                 </KitList>
-                {mode === "fixture" ? <p className={`px-1 text-[13px] ${muted}`}>{t("setupFixtureGoogle")}</p> : null}
+                {mode === "fixture" ? <p className={`px-1 text-[14px] ${muted}`}>{t("setupFixtureGoogle")}</p> : null}
               </Section>
             </div>
           )
@@ -323,7 +323,7 @@ function PhoneHub({ resource }: { resource: ReturnType<typeof useResource<Onboar
         <KitRow href={setupHref("browser")} icon={Globe} title={t("setupBrowser")} subtitle={t("setupBrowserShort")} />
       </KitList>
       <Section title={t("setupGroupAdvanced")}>
-        <p className={`-mt-1 px-1 text-[13px] ${muted}`}>{t("setupAdvancedHint")}</p>
+        <p className={`-mt-1 px-1 text-[14px] ${muted}`}>{t("setupAdvancedHint")}</p>
         <KitList label={t("setupAdvancedList")}>
           {advanced.map(({ part, title, hint, icon }) => (
             <KitRow key={part} href={setupHref(part)} icon={icon} title={t(title)} subtitle={t(hint)} />
@@ -429,9 +429,9 @@ export function SetupBanner() {
         <Tile icon={Wrench} tone="warning" />
         <a href={setupHref()} className="min-w-0 flex-1">
           <span className={`block text-[14px] font-medium ${strong}`}>{t("setupBannerGo")}</span>
-          <span className={`block text-[13px] ${muted}`}>{t(left === 1 ? "setupBannerOne" : "setupBanner", { n: left })}</span>
+          <span className={`block text-[14px] ${muted}`}>{t(left === 1 ? "setupBannerOne" : "setupBanner", { n: left })}</span>
         </a>
-        <button type="button" className={`grid size-11 shrink-0 place-items-center rounded-full ${muted} hover:bg-zinc-100 dark:hover:bg-white/[0.06]`} aria-label={t("setupBannerHide")} onClick={hide}>
+        <button type="button" className={`grid size-11 shrink-0 place-items-center rounded-full ${muted} hover:bg-kit-muted`} aria-label={t("setupBannerHide")} onClick={hide}>
           <X aria-hidden="true" className="size-4" />
         </button>
       </aside>
