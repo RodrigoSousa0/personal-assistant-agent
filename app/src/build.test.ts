@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { describe, expect, test, vi } from "vitest"
 import { api } from "@/api/client"
 import { me } from "@/api/fixtures"
+import { ANDROID_APP_URL } from "@/screens/Devices"
 import { mockApi, ok } from "@/test/helpers"
 
 // Vitest runs from app/, so these resolve to app/src and the committed build.
@@ -67,13 +68,13 @@ describe("the built app", () => {
   test("no http(s) address to another host appears in the build", () => {
     // Namespace identifiers and error or licence strings are text, never fetched: the SVG, MathML
     // and XML namespaces, React's error-decoder address, a Tailwind licence comment and a metadata
-    // namespace inside a font. github.com is the Android app's download link in More → Devices: a link
-    // the owner follows, never an asset the page loads. Anything else would be a remote asset and the
-    // CSP would refuse it.
-    const allowed = ["www.w3.org", "react.dev", "tailwindcss.com", "c2pa.org", "github.com"]
+    // namespace inside a font. The one exception is the Android app's exact download link in More →
+    // Devices: a link the owner follows, never an asset the page loads. Any other address would be a
+    // remote asset and the CSP would refuse it.
+    const allowed = ["www.w3.org", "react.dev", "tailwindcss.com", "c2pa.org"]
     for (const file of walk(STATIC)) {
       if (!/\.(js|html|css|svg)$/.test(file)) continue
-      for (const match of readFileSync(file, "utf8").matchAll(/https?:\/\/([A-Za-z0-9.-]+)/g)) {
+      for (const match of readFileSync(file, "utf8").replaceAll(ANDROID_APP_URL, "").matchAll(/https?:\/\/([A-Za-z0-9.-]+)/g)) {
         expect(allowed, `${file} mentions ${match[0]}`).toContain(match[1])
       }
     }
