@@ -112,6 +112,7 @@ describe("the built app", () => {
         "DELETE /session",
         "POST /pair",
         "POST /devices/pairing",
+        "DELETE /devices/pairing",
         "DELETE /devices/{id}",
         "POST /chat/messages",
         "POST /approvals/{id}",

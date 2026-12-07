@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -68,7 +68,7 @@ class SignReads(httpx.Auth):
     def __init__(self, device_id: str, key: bytes, clock: VirtualClock) -> None:
         self.device_id, self.key, self.clock = device_id, key, clock
 
-    def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
         if request.method in {"GET", "HEAD"} and "X-John-Signature" not in request.headers:
             moment = utc_text(self.clock.now())
             once = b64url(secrets.token_bytes(16))
