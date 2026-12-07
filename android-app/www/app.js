@@ -79,7 +79,7 @@ function render(found, searching) {
   else
     statusEl.textContent =
       'John AI was not found. Make sure this phone and the computer are on the same Wi-Fi and ' +
-      'John is running. Campus Wi-Fi may block this: use the phone’s hotspot or Tailscale.';
+      'John is running. Campus Wi-Fi may block this: put both on the phone’s hotspot and pair there.';
   retryBtn.hidden = searching;
 }
 
