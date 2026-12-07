@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>John</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        background: #0b0e0f;
+        color: #e8eced;
+        font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+      }
+      main {
+        max-width: 32rem;
+        padding: 2rem;
+        text-align: center;
+      }
+      h1 {
+        margin: 0 0 0.75rem;
+        font-size: 1.5rem;
+        font-weight: 600;
+      }
+      p {
+        margin: 0;
+        color: #b9c2c4;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Starting John…</h1>
+      <p id="status" role="status" aria-live="polite">Looking for John on this computer.</p>
+    </main>
+  </body>
+</html>
