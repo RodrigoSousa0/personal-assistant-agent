@@ -310,11 +310,37 @@ async def test_an_empty_answer_in_any_of_its_json_shapes_digests_with_no_items(
 @pytest.mark.parametrize(
     "reply", ["No items.", '{"items": [{"kind": "plan", "text": "x", "messages": []}]}']
 )
-async def test_an_invalid_answer_fails_the_window_at_most_the_attempt_limit_then_it_is_left(
+async def test_an_invalid_answer_is_final_and_the_same_prompt_is_sent_once(
     store: Store, tmp_path: Path, reply: str
 ) -> None:
     await _receipt_window(store, tmp_path)
-    model = _scripted(reply)
+    calls: list[int] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append(1)
+        return ModelResponse(parts=[TextPart(reply)])
+
+    seen = await _drain(store, FunctionModel(respond, model_name="synthetic-digest"))
+
+    assert seen == [DigestOutcome.FAILED]
+    assert len(calls) == 1  # a rejected answer never re-prompts the unchanged input
+
+
+@pytest.mark.anyio
+async def test_a_timeout_is_retried_up_to_the_attempt_limit_then_the_window_is_left(
+    store: Store, tmp_path: Path
+) -> None:
+    await _receipt_window(store, tmp_path)
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise TimeoutError
+
+    seen = await _drain(store, FunctionModel(respond, model_name="synthetic-digest"))
+
+    assert seen == [DigestOutcome.FAILED] * MAX_DIGEST_ATTEMPTS
+
+
+async def _drain(store: Store, model: FunctionModel) -> list[DigestOutcome]:
     seen: list[DigestOutcome] = []
     for _ in range(MAX_DIGEST_ATTEMPTS + 3):
         outcome = await digest_next_window(
@@ -323,5 +349,4 @@ async def test_an_invalid_answer_fails_the_window_at_most_the_attempt_limit_then
         if outcome is DigestOutcome.NONE:
             break
         seen.append(outcome)
-
-    assert seen == [DigestOutcome.FAILED] * MAX_DIGEST_ATTEMPTS  # no re-prompt of the same input
+    return seen

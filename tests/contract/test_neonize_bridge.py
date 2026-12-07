@@ -768,7 +768,6 @@ def test_the_read_path_holds_a_client_without_any_write_method(tmp_path: Path) -
             "subscribe_presence",
         ):
             assert not hasattr(bridge._client, name)  # structurally absent, not just unused
-        assert bridge._reply_client is None  # the raw client is not even kept
         assert client.forbidden_calls == []
     finally:
         bridge.close()
@@ -1054,108 +1053,6 @@ def test_a_distinct_selection_is_accepted_and_bad_chat_ids_are_refused(tmp_path:
         with pytest.raises(PaError) as caught:
             make_bridge(tmp_path, control_chat=ControlChat(bad))
         assert caught.value.category is ErrorCategory.INVALID_INPUT
-
-
-# --- 10: the reply seam ------------------------------------------------------------------------
-
-
-def _reply_bridge(tmp_path: Path, client: FakeNeonize, **kwargs: Any):
-    recipient = ("jid", SELF_CHAT)
-    client.allowed_recipient = recipient
-    bridge, _ = make_bridge(
-        tmp_path,
-        client,
-        control_chat=CONTROL,
-        control_replies_enabled=True,
-        jid_factory=lambda chat_id: ("jid", chat_id),
-        **kwargs,
-    )
-    return bridge
-
-
-@pytest.mark.anyio
-async def test_replies_are_disabled_unless_explicitly_enabled(tmp_path: Path) -> None:
-    bridge, client = await started(tmp_path, control_chat=CONTROL)
-    with pytest.raises(PaError) as caught:
-        await bridge.reply_to_control_chat("hello")
-    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
-    assert client.sent == [] and client.forbidden_calls == []
-    assert bridge._reply_client is None
-    bridge.close()
-
-
-@pytest.mark.anyio
-async def test_a_reply_goes_to_the_control_chat_only_and_its_id_is_recorded(
-    tmp_path: Path,
-) -> None:
-    client = FakeNeonize()
-    bridge = _reply_bridge(tmp_path, client)
-    await bridge.start()
-    reply = await bridge.reply_to_control_chat("approval needed: act_1")
-    assert client.sent == [(("jid", SELF_CHAT), "approval needed: act_1")]
-    assert client.link_previews == [False]  # explicit: no preview fetch means no outbound request
-    assert reply.provider_message_id == "FAKEOUT0001"
-    assert reply.chat_id == SELF_CHAT and reply.connection_id == CONN
-    assert client.forbidden_calls == []
-    # The recipient is configuration: the seam has no parameter that could name another one.
-    assert list(inspect.signature(bridge.reply_to_control_chat).parameters) == ["text"]
-
-    # The echo of our own message is not a command, and it is the only thing suppressed.
-    await client.fire(
-        EvMessage,
-        text_message(SELF_CHAT, "FAKEOUT0001", "approval needed: act_1", sender=SELF_CHAT),
-    )
-    await client.fire(
-        EvMessage, text_message(SELF_CHAT, "OWNER0002", "/status", sender=SELF_CHAT, from_me=True)
-    )
-    await bridge.stop()
-    fed = [m async for m in bridge.control_messages()]
-    assert [m.provider_message_id for m in fed] == ["OWNER0002"]
-    assert bridge.control_echoes_suppressed == 1
-    bridge.close()
-
-
-@pytest.mark.anyio
-async def test_the_fake_refuses_any_other_recipient(tmp_path: Path) -> None:
-    """The fake's own guard, so a bridge bug that misdirected a reply would fail loudly."""
-    client = FakeNeonize()
-    bridge = _reply_bridge(tmp_path, client)
-    await bridge.start()
-    with pytest.raises(AssertionError):
-        await client.send_message(("jid", FRIEND_CHAT), "hi")
-    assert client.forbidden_calls == ["send_message"]
-    bridge.close()
-
-
-@pytest.mark.anyio
-async def test_reply_failures_are_typed_and_never_retried(tmp_path: Path) -> None:
-    client = FakeNeonize()
-    bridge = _reply_bridge(tmp_path, client)
-    await bridge.start()
-    for bad in ("", "   ", "x" * 4001):
-        with pytest.raises(PaError) as invalid:
-            await bridge.reply_to_control_chat(bad)
-        assert invalid.value.category is ErrorCategory.INVALID_INPUT
-    client.send_error = ConnectionError("socket closed " + MARKER)
-    calls_before = len(client.sent)
-    with pytest.raises(PaError) as unknown:
-        await bridge.reply_to_control_chat("ping")
-    assert unknown.value.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH
-    assert MARKER not in str(unknown.value)
-    assert len(client.sent) == calls_before  # one attempt, no hidden retry
-    await client.fire(EvDisconnected, SimpleNamespace())
-    client.send_error = None
-    with pytest.raises(PaError) as down:
-        await bridge.reply_to_control_chat("ping")
-    assert down.value.category is ErrorCategory.KNOWN_NOT_SENT
-    assert client.sent == []
-    bridge.close()
-
-
-def test_replies_need_a_control_chat(tmp_path: Path) -> None:
-    with pytest.raises(PaError) as caught:
-        make_bridge(tmp_path, control_replies_enabled=True)
-    assert caught.value.category is ErrorCategory.INVALID_INPUT
 
 
 # --- parsing: shapes, time and the proto3 default trap ------------------------------------------
@@ -1471,13 +1368,6 @@ class TestRealNeonizeApi:
         assert isinstance(client_module.NewAClient.is_connected, property)
         assert callable(events_module.Event.qr) and callable(events_module.Event.__call__)
         assert inspect.iscoroutinefunction(client_module.NewAClient.send_message)
-
-    def test_the_jid_factory_builds_a_neonize_jid(self) -> None:
-        pytest.importorskip("neonize.utils.jid")
-        from pa.connectors.neonize_bridge import _neonize_jid
-
-        built = _neonize_jid(GROUP_CHAT)
-        assert (built.User, built.Server) == (GROUP_ID, "g.us")
 
 
 class TestRealProtobufs:

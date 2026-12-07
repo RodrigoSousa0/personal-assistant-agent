@@ -361,6 +361,13 @@ class Money(Record):
             raise ValueError(f"{text!r} has more decimal places than {currency} allows")
         return cls(amount_minor=int(minor), currency=currency, direction=direction)
 
+    def display(self) -> str:
+        """`123.45 EUR`, `12000 JPY`: decimals follow the currency's minor-unit scale."""
+        scale = CURRENCY_SCALE[self.currency]
+        whole, frac = divmod(self.amount_minor, 10**scale)
+        digits = f"{whole}.{frac:0{scale}d}" if scale else str(whole)
+        return f"{digits} {self.currency}"
+
 
 class TemporalAnchor(Record):
     """What "now" meant to the author of a source revision.
