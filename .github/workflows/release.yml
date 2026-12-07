@@ -4,7 +4,7 @@ name: Release
 # defence replay), not a deployment: the assistant runs locally and nothing is published to an
 # index. Pushing a tag `v<version>` that matches pyproject.toml runs the full CI gate on that
 # commit, builds the wheel and sdist, and attaches them with checksums and the locked
-# requirements to a GitHub release.
+# requirements to a GitHub release. The release also carries the signed Android APK.
 
 on:
   push:
@@ -54,3 +54,76 @@ jobs:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: gh release create "$TAG" dist/* --repo "$REPO" --title "$TAG" --generate-notes --verify-tag
+
+  android:
+    name: attach the signed Android APK
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: android-app/package-lock.json
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install and test
+        run: |
+          npm ci
+          npm test
+      - name: The tag gives the app version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/version.js "$TAG" >> "$GITHUB_ENV"
+      - name: Sync the web app into the Android project
+        run: npm run sync
+      - name: Signing key
+        # The Python release is already published by the build job, so a missing secret fails
+        # only this job and says so.
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Android signing secrets are missing (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD): the Python release is published without an APK. See android-app/README.md"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "JOHN_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          JOHN_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          JOHN_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          JOHN_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        working-directory: android-app/android
+        run: bash ./gradlew assembleRelease --no-daemon
+      - name: Verify the signature and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Gradle builds an unsigned APK without error when a key variable is empty, so this
+          # check is what stops an unsigned file reaching the release.
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          "$apksigner" verify --print-certs "$apk"
+          cp "$apk" john-ai.apk
+          sha256sum john-ai.apk > john-ai.apk.sha256
+          gh release upload "$TAG" john-ai.apk john-ai.apk.sha256 --repo "$REPO" --clobber
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
