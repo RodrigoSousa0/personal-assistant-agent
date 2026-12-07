@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  John AI serves its web app over plain HTTP on the home Wi-Fi (a private 10/8, 172.16/12 or
+  192.168/16 address). Android's per-domain rules cannot express IP ranges, so cleartext is allowed
+  app-wide; the start page only ever navigates to or probes private IPv4 addresses, and Capacitor's
+  server.allowNavigation keeps every other host out of the WebView.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
