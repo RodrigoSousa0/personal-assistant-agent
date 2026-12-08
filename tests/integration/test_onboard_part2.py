@@ -552,7 +552,7 @@ def test_declining_web_search_stores_no_key_and_says_how_to_turn_it_on(
 
     assert world.secrets.get(onboard.KEY_NAME) is None
     assert (onboard.SEARCH_QUESTION) in world.console.prompts
-    assert "off: john web-search enable turns it on later" in world.console.text
+    assert "not turned on: john onboard web turns it on later" in world.console.text
 
 
 # --- skills ------------------------------------------------------------------------------------

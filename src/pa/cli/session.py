@@ -1468,7 +1468,7 @@ class Session:
             bar["Turn off"] = f"/skills disable {skill.name}"
         elif skill.note == "no_key":
             # A key is what permits web search: no button turns it on (v2 section 3.5).
-            self._ui.line(self._ui.copy_line("Turn it on with `john web-search enable`."), indent=2)
+            self._ui.line(self._ui.copy_line("Turn it on with `john onboard web`."), indent=2)
         else:
             bar["Turn on"] = f"/skills enable {skill.name}"
         words_ = [*bar, "Back"]

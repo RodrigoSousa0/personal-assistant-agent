@@ -1857,6 +1857,23 @@ def test_demo_mode_says_the_telegram_step_uses_a_real_bot(tmp_path: Path) -> Non
     assert "your accounts will not be used" in world.console.text  # the banner is still there
 
 
+def test_demo_mode_sources_point_to_personal_mode_not_to_the_google_step(tmp_path: Path) -> None:
+    """In demo mode `john onboard google` refuses as well, so the sources row and the sources
+    stop must name the one action that connects an account: switching to personal mode."""
+    world = make_world(tmp_path, asks=["", "fixture"], secrets=[TOKEN])
+    assert world.run(flow="advanced") == 0, world.console.text
+
+    row = {s.name: s for s in world.status()}["sources"]
+    assert row.next_action is not None
+    assert "PA_MODE=personal" in row.next_action, row.next_action
+
+    before = len(world.console.text)
+    assert world.run("sources") == 1
+    stop = world.console.text[before:]
+    assert "PA_MODE=personal" in stop, stop
+    assert "john onboard google" not in stop, stop
+
+
 def test_personal_mode_does_not_print_the_demo_note(world: World) -> None:
     assert world.run() == 0
 

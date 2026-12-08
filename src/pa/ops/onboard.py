@@ -1549,9 +1549,17 @@ def _sources_check(ctx: OnboardContext) -> SectionStatus:
         "sources",
         False,
         "not connected: John AI cannot see your mail or your calendar",
-        command_for_source("email"),
+        _demo_sources_fix(ctx) or command_for_source("email"),
         required=False,
     )
+
+
+def _demo_sources_fix(ctx: OnboardContext) -> str | None:
+    """In demo mode `john onboard google` refuses too, so pointing there is a dead end: the one
+    action that connects a real account is switching to personal mode. None outside demo mode."""
+    if ctx.settings.mode is RuntimeMode.FIXTURE and not ctx.seams.synthetic:
+        return f"set PA_MODE=personal in {ctx.seams.env_path.name}, then run {ONBOARD} sources"
+    return None
 
 
 def _sources_run(ctx: OnboardContext) -> str:
@@ -1561,9 +1569,10 @@ def _sources_run(ctx: OnboardContext) -> str:
     status = _sources_check(ctx)
     if status.done:
         return status.detail
+    demo_fix = _demo_sources_fix(ctx)
+    if demo_fix is not None:
+        raise OnboardStop("demo mode uses demo sources, never your accounts", demo_fix)
     fix = command_for_source("email")
-    if ctx.settings.mode is RuntimeMode.FIXTURE and not ctx.seams.synthetic:
-        raise OnboardStop("demo mode uses demo sources, never your accounts", fix)
     if not ctx.interactive:
         raise OnboardStop(status.detail, fix)
     stopped: OnboardStop | None = None
@@ -2345,7 +2354,9 @@ def _web_search_part(ctx: OnboardContext) -> str:
         )
         if not console.confirm(SEARCH_QUESTION, default=False):
             console.step(
-                "web: search", StepState.SKIPPED, "off: john web-search enable turns it on later"
+                "web: search",
+                StepState.SKIPPED,
+                "not turned on: john onboard web turns it on later",
             )
             return "web search is off"
     for attempt in range(1, MAX_TRIES + 1):
