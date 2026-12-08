@@ -91,6 +91,7 @@ from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import ActionId, ConnectionId
 from pa.core.models import (
     ActionState,
+    ApprovalMode,
     ConnectionState,
     Obligation,
     ObligationState,
@@ -334,7 +335,10 @@ def _pending_lines(store: Store, ctx: TrustedContext, now: datetime) -> tuple[Pe
     actions = ActionService(store)
     for row in rows:
         stored = actions.get(ctx, ActionId(row["action_id"]))
-        if stored is None or stored.redacted:
+        # Only the exact one-use approvals: a `confirm_token` action is a held chat change with its
+        # own Yes button on the confirmations list, so listing it here showed it twice and offered
+        # an approval card and button that its mode cannot take.
+        if stored is None or stored.redacted or stored.approval_mode is not ApprovalMode.EXACT:
             continue
         try:
             text = stored.preview
