@@ -100,8 +100,9 @@ def prompt_with(
 STEP_S = 0.25  # the completer runs in a thread: give the menu time to open between keys
 
 
-def staged(pipe: PipeInput, chunks: Sequence[str]) -> None:
+def staged(pipe: PipeInput, chunks: Sequence[str], first_wait_s: float = 0.0) -> None:
     def send() -> None:
+        time.sleep(first_wait_s)
         for chunk in chunks:
             time.sleep(STEP_S)
             pipe.send_text(chunk)
@@ -116,7 +117,9 @@ def read(keys: str | Sequence[str], history: Path | None = None) -> str:
             make_profile("strip80"), history_path=history, input=pipe, output=DummyOutput()
         )
         prompt.attach(FakeSource())
-        staged(pipe, chunks)
+        # prompt_toolkit loads the history in a thread: on a slow runner a quick third Up can
+        # arrive before the oldest line is loaded, so give the load time first.
+        staged(pipe, chunks, first_wait_s=1.0 if history else 0.0)
         return prompt.read()
 
 
