@@ -14,6 +14,7 @@ import unicodedata
 from collections.abc import Sequence
 from datetime import datetime
 
+from pa.ops.setup_steps import DEMO_ACCOUNTS_FIX
 from pa.ops.tools_catalog import (
     Mark,
     McpServerEntry,
@@ -112,6 +113,10 @@ TEXT: dict[str, dict[str, str]] = {
         "connect_local": (
             "Connecting {label} needs your computer: a sign-in or a file only you have. "
             "On your computer, run: {command}"
+        ),
+        "connect_demo": (
+            "Demo mode connects no Google account. To connect {label}, {command} on your "
+            "computer and restart John AI."
         ),
         "unknown_server": "John AI has no MCP server with that name. /mcp lists them.",
         "locked": "Too many wrong codes. Wait a few minutes, then ask again.",
@@ -263,6 +268,10 @@ TEXT: dict[str, dict[str, str]] = {
         "connect_local": (
             "Ligar {label} precisa do teu computador: um início de sessão ou um ficheiro só teu. "
             "No teu computador, corre: {command}"
+        ),
+        "connect_demo": (
+            "O modo de demonstração não liga nenhuma conta Google. Para ligar {label}, define "
+            "PA_MODE=personal no .env do teu computador e reinicia o John AI."
         ),
         "unknown_server": "O John AI não tem nenhum servidor MCP com esse nome. /mcp lista-os.",
         "locked": "Demasiados códigos errados. Espera uns minutos e pede outra vez.",
@@ -539,6 +548,5 @@ MCP_LOCAL_COMMANDS = {
 
 
 def connect_reply(entry: SourceEntry, language: str | None = None) -> str:
-    return word(
-        "connect_local", language, label=label_of(entry, language), command=entry.fix or "john"
-    )
+    code = "connect_demo" if entry.fix == DEMO_ACCOUNTS_FIX else "connect_local"
+    return word(code, language, label=label_of(entry, language), command=entry.fix or "john")

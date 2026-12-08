@@ -181,3 +181,13 @@ def test_a_corrupt_file_is_replaced_by_the_next_choice(tmp_path: Path) -> None:
     assert code == 0
     loaded = load_prefs(tmp_path / "data")
     assert loaded.prefs.skin == "mono" and loaded.problem is None
+
+
+def test_skin_with_colour_turned_off_says_so_instead_of_blaming_the_terminal(
+    tmp_path: Path,
+) -> None:
+    """With NO_COLOR the list shows mono; "this terminal has 16 colours" would be a wrong reason."""
+    code, out = run(tmp_path, "skin", env={"NO_COLOR": "1", "TERM": "xterm-256color"})
+    assert code == 0
+    assert "Colour is turned off here" in out
+    assert "has 16 colours" not in out

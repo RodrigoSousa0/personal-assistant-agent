@@ -182,6 +182,10 @@ def _skin_caveat(ui: Ui, name: str, env: Mapping[str, str]) -> None:
     if env.get("JOHN_SKIN"):
         ui.note(Marker.ATTENTION, "JOHN_SKIN is set in this terminal and overrides the saved skin.")
         ui.fix(ui.fix_copy("Unset JOHN_SKIN to use the saved skin"), indent=2)
+    elif not profile.color:
+        # NO_COLOR or --no-color: every skin falls back to mono, whatever the terminal can show.
+        ui.note(Marker.ATTENTION, "Colour is turned off here (NO_COLOR or --no-color).")
+        ui.fix(ui.fix_copy("Unset NO_COLOR to see the chosen skin"), indent=2)
     elif name in {"ember", "harbor"} and (profile.legacy or profile.color_system == "standard"):
         ui.note(Marker.ATTENTION, "This terminal has 16 colours, so it shows the ansi skin.")
         ui.fix(

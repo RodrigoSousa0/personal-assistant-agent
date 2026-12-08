@@ -104,7 +104,12 @@ from pa.ops.doctor import (
 from pa.ops.logging import ActivityRecord, log_path, read_activity
 from pa.ops.run_status import RuntimeView
 from pa.ops.secrets import SecretStore
-from pa.ops.setup_steps import RETRIES_COMPACT, RETRIES_ON_ITS_OWN, fix_copy
+from pa.ops.setup_steps import (
+    DEMO_ACCOUNTS_FIX,
+    RETRIES_COMPACT,
+    RETRIES_ON_ITS_OWN,
+    fix_copy,
+)
 from pa.ops.sources import SourceRegistry
 from pa.web.search import WebSearchState
 
@@ -1505,7 +1510,7 @@ def build_status_view(
                 Marker.TODO_OPTIONAL,
                 "Google",
                 "not connected: John AI cannot see your mail or calendar",
-                (fix_copy("google"),),
+                (f"`{DEMO_ACCOUNTS_FIX}`" if i.mode == "fixture" else fix_copy("google"),),
                 kind="info",
                 area="sources",
                 code="none",

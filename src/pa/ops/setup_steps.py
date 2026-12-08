@@ -51,12 +51,18 @@ def command_for_source(kind: str) -> str:
     return SETUP_STEPS[STEP_OF_SOURCE[kind]].command
 
 
+# Demo mode never connects a Google account (`john onboard google` refuses), so the action that
+# connects one there is leaving demo mode.
+DEMO_ACCOUNTS_FIX = "set PA_MODE=personal in .env"
+
+
 def fix_copy(name: str) -> str:
     """The command as `john status` writes it, in backticks, for a step of the table."""
     return f"`{SETUP_STEPS[name].command}`"
 
 
 __all__ = [
+    "DEMO_ACCOUNTS_FIX",
     "RETRIES_COMPACT",
     "RETRIES_ON_ITS_OWN",
     "SETUP_STEPS",

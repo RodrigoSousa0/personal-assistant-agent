@@ -28,7 +28,7 @@ from pa.channel.status import age_text
 from pa.core.clock import Clock
 from pa.core.models import TrustedContext
 from pa.db.store import Store
-from pa.ops.setup_steps import SETUP_STEPS, command_for_source
+from pa.ops.setup_steps import DEMO_ACCOUNTS_FIX, SETUP_STEPS, command_for_source
 
 
 class Mark(StrEnum):
@@ -199,10 +199,19 @@ def source_key(typed: str) -> str | None:
 
 
 def _account_entry(
-    key: str, provider: str, label: str, what: str, rows: Sequence[ConnectionRow], now: datetime
+    key: str,
+    provider: str,
+    label: str,
+    what: str,
+    rows: Sequence[ConnectionRow],
+    now: datetime,
+    *,
+    demo: bool = False,
 ) -> SourceEntry:
     mine = [r for r in rows if r.provider == provider and r.state != "forgotten"]
-    fix = command_for_source(_SOURCE_KIND[key])
+    kind = _SOURCE_KIND[key]
+    # `john onboard google` refuses in demo mode; `john whatsapp pair` still links (probe mode).
+    fix = DEMO_ACCOUNTS_FIX if demo and kind != "whatsapp" else command_for_source(kind)
     if not mine:
         return SourceEntry(
             key, "accounts", label, Mark.NONE, "not_connected", (what,), fix, provider
@@ -248,7 +257,7 @@ def _search_note(state: str | None) -> str:
 
 def build_overview(i: CatalogInputs) -> ToolsOverview:
     sources: list[SourceEntry] = [
-        _account_entry(key, provider, label, what, i.connections, i.now)
+        _account_entry(key, provider, label, what, i.connections, i.now, demo=i.mode == "fixture")
         for key, provider, label, what in ACCOUNTS
     ]
     sources += _web_entries(i)

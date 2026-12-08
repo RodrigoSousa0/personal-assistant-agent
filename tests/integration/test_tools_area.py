@@ -457,9 +457,9 @@ def test_a_forwarded_or_quoted_disconnect_is_not_a_command(rig: TapRig) -> None:
 
 def test_connect_in_chat_gives_the_fixed_local_command_reply(rig: TapRig) -> None:
     ask(rig, "/sources connect gmail")
-    assert sent_texts(rig)[0] == (
-        "Connecting Gmail needs your computer: a sign-in or a file only you have. "
-        "On your computer, run: john onboard google"
+    assert sent_texts(rig)[0] == (  # the rig runs in demo mode, where Google cannot connect
+        "Demo mode connects no Google account. To connect Gmail, set PA_MODE=personal in .env "
+        "on your computer and restart John AI."
     )
     assert count(rig.w.store, "connections", "provider = 'gmail'") == 0  # nothing was started
     ask(rig, "/sources connect whatsapp")
@@ -750,3 +750,14 @@ def test_disconnecting_whatsapp_erases_the_chat_names_and_gmail_does_not(
     assert ChatNames(folder).names() == {}
     assert not identity.exists() and not (folder / "own-identity.json.partial").exists()
     assert ChatNames(folder).is_erased()  # a running bridge honours this and writes nothing
+
+
+def test_demo_mode_points_google_rows_at_personal_mode_not_at_a_step_that_refuses(
+    rig: TapRig,
+) -> None:
+    """`john onboard google` refuses in demo mode, so naming it would be a dead end."""
+    overview = rig.tools.overview(rig.ctx)  # type: ignore[union-attr]  # built by the rig
+    assert overview.mode == "fixture"
+    fixes = {s.key: s.fix for s in overview.sources}
+    assert fixes["gmail"] == fixes["calendar"] == "set PA_MODE=personal in .env"
+    assert fixes["whatsapp"] == "john whatsapp pair"  # it still links, in probe mode
