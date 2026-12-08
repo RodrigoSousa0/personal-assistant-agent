@@ -131,6 +131,28 @@
   }
 }
 
+/* Keyframes two components used to inject as a <style> element, which the app's CSP
+   (default-src 'self', no 'unsafe-inline') refuses: the status mark's breathing and the
+   typing wave of the Chat loader. */
+@keyframes sm-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes kokonut-ai-wave {
+  50% {
+    opacity: 0.3;
+  }
+}
+.kokonut-ai-wave {
+  animation: kokonut-ai-wave 1.6s ease-in-out infinite both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kokonut-ai-wave {
+    animation: none;
+  }
+}
+
 /* Simpler look promises no animation: the vendored typing wave only knows the OS setting, so the app's
    own switch stops it here (the file stays as upstream ships it). */
 [data-glass-tier="solid"] .kokonut-ai-wave {

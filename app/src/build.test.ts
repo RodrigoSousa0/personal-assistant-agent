@@ -65,6 +65,16 @@ describe("the built app", () => {
     expect(html).not.toMatch(/(?:src|href)=["']https?:/i)
   })
 
+  test("no component renders a <style> element, which the CSP would refuse", () => {
+    // default-src 'self' without 'unsafe-inline' blocks a rendered <style>; keyframes go in
+    // styles/app.css instead.
+    const sources = walk(join(process.cwd(), "src")).filter((f) => f.endsWith(".tsx"))
+    expect(sources.length).toBeGreaterThan(0)
+    for (const file of sources) {
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/<style[\s>]/)
+    }
+  })
+
   test("no http(s) address to another host appears in the build", () => {
     // Namespace identifiers and error or licence strings are text, never fetched: the SVG, MathML
     // and XML namespaces, React's error-decoder address, a Tailwind licence comment and a metadata
