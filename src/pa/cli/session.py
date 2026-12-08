@@ -1469,6 +1469,11 @@ class Session:
         elif skill.note == "no_key":
             # A key is what permits web search: no button turns it on (v2 section 3.5).
             self._ui.line(self._ui.copy_line("Turn it on with `john onboard web`."), indent=2)
+        elif skill.note == "web_off":
+            # PA_WEB_SEARCH=off wins over a stored key; only the owner's .env turns it back on.
+            self._ui.line(
+                self._ui.copy_line("Turn it on by removing PA_WEB_SEARCH=off from .env."), indent=2
+            )
         else:
             bar["Turn on"] = f"/skills enable {skill.name}"
         words_ = [*bar, "Back"]
@@ -1647,6 +1652,7 @@ def task_picker_rows(items: Sequence[TaskItem], now: Any, ui: Ui, *, minimal: bo
     ]
 
 
+_SKILL_NOTE = {"no_key": "  needs a key", "web_off": "  turned off in .env"}
 _SKILL_ORIGIN = {"built_in": "built in", "by_john": "by John AI", "installed": "installed"}
 
 
@@ -1656,7 +1662,7 @@ def skill_picker_rows(skills: Sequence[SkillEntry], glyphs: Glyphs) -> list[str]
     name_width = max((len(s.name) for s in skills), default=0)
     return [
         f"{glyphs.dot if s.on else glyphs.todo} {s.name:<{name_width}}  "
-        f"{_SKILL_ORIGIN.get(s.origin, s.origin)}" + ("  needs a key" if s.note == "no_key" else "")
+        f"{_SKILL_ORIGIN.get(s.origin, s.origin)}" + _SKILL_NOTE.get(s.note, "")
         for s in skills
     ]
 

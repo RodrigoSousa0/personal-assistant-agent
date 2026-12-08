@@ -43,7 +43,7 @@ TEXT: dict[str, dict[str, str]] = {
         "sites_noun": "sites",
         "no_sites": "none yet",
         "search_on": "on: only when you ask",
-        "search_off": "off: John AI searches only when you ask",
+        "search_off": "off: PA_WEB_SEARCH=off in .env",
         "search_no_key": "on, but no Tavily key is saved",
         "paired": "paired",
         "paired_bot": "{bot}, paired",
@@ -118,6 +118,7 @@ TEXT: dict[str, dict[str, str]] = {
         "stops_working": "These skills stop working: {names}.",
         "skills_off_note": "off ({note})",
         "no_key": "no Tavily key yet",
+        "web_off": "turned off in .env",
         "mcp_server": "{name}: built in, {n} tools that only read: {tools}",
         "mcp_owner": "{name}: added by you, {on} of {n} tools on",
         "mcp_owner_tools_changed": (
@@ -191,7 +192,7 @@ TEXT: dict[str, dict[str, str]] = {
         "sites_noun": "sites",
         "no_sites": "nenhum ainda",
         "search_on": "ligada: só quando pedires",
-        "search_off": "desligada: o John AI só pesquisa quando pedires",
+        "search_off": "desligada: PA_WEB_SEARCH=off no .env",
         "search_no_key": "ligada, mas sem chave Tavily guardada",
         "paired": "emparelhado",
         "paired_bot": "{bot}, emparelhado",
@@ -268,6 +269,7 @@ TEXT: dict[str, dict[str, str]] = {
         "stops_working": "Estas competências deixam de funcionar: {names}.",
         "skills_off_note": "desligada ({note})",
         "no_key": "ainda sem chave Tavily",
+        "web_off": "desligada no .env",
         "mcp_server": "{name}: incluído, {n} ferramentas que só leem: {tools}",
         "mcp_owner": "{name}: adicionado por ti, {on} de {n} ferramentas ligadas",
         "mcp_owner_tools_changed": (

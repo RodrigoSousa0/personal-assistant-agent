@@ -100,11 +100,14 @@ class ToolsService:
         service was not told (a loop built without settings)."""
         return self._web_search()
 
-    def unready_tools(self) -> frozenset[str]:
-        """The tools John AI has but cannot run yet, for the skills list: web search without its
-        key (D5.8). Every channel asks the same service, so the chat and the terminal agree."""
+    def unready_tools(self) -> dict[str, str]:
+        """The tools John AI has but cannot run now, each with the reason the skills list shows:
+        web search without its key (D5.8), or turned off by `PA_WEB_SEARCH=off`. Every channel
+        asks the same service, so the chat and the terminal agree."""
         state = self._web_search()
-        return frozenset() if state in (None, "on") else frozenset({"web_search"})
+        if state in (None, "on"):
+            return {}
+        return {"web_search": "turned off in .env" if state == "off" else "not set up"}
 
     # --- the entries --------------------------------------------------------------------------
 

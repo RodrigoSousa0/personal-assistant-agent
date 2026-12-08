@@ -64,7 +64,7 @@ class SkillEntry:
     name: str
     origin: str  # built_in, by_john, installed
     on: bool
-    note: str = ""  # a code: "no_key" for web search without its key
+    note: str = ""  # a code: "no_key" (web search has no key) or "web_off" (PA_WEB_SEARCH=off)
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,8 +237,13 @@ def _web_entries(i: CatalogInputs) -> list[SourceEntry]:
     elif state in {"no_key", "no_keyring"}:
         search = SourceEntry("web_search", "web", "", Mark.FAIL, "search_no_key", fix=fix)
     else:
-        search = SourceEntry("web_search", "web", "", Mark.OFF, "search_off", fix=fix)
+        search = SourceEntry("web_search", "web", "", Mark.OFF, "search_off")
     return [sites, search]
+
+
+def _search_note(state: str | None) -> str:
+    """Why the web-search skill is off: `PA_WEB_SEARCH=off`, or no key to search with."""
+    return "web_off" if state == "off" else "no_key"
 
 
 def build_overview(i: CatalogInputs) -> ToolsOverview:
@@ -275,7 +280,7 @@ def build_overview(i: CatalogInputs) -> ToolsOverview:
             name,
             "built_in",
             on=searching or name != "web-search",
-            note="" if searching or name != "web-search" else "no_key",
+            note="" if searching or name != "web-search" else _search_note(i.web_search),
         )
         for name in i.shipped_skills
     ]

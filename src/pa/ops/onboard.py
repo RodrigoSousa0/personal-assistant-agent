@@ -1993,9 +1993,10 @@ def _skills_run(ctx: OnboardContext) -> str:
         kind="hint",
     )
     groups = _skill_groups(ctx)
-    searching = _web_state(ctx) is WebSearchState.ON
+    state = _web_state(ctx)
+    why = "turned off in .env" if state is WebSearchState.OFF else "not set up"
     built = ", ".join(
-        f"{name} (not set up)" if name == "web-search" and not searching else name
+        f"{name} ({why})" if name == "web-search" and state is not WebSearchState.ON else name
         for name in groups.built_in
     )
     console.step("skills: built in", StepState.DONE, built)

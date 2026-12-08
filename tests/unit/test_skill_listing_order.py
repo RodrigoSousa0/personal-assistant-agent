@@ -47,7 +47,7 @@ def test_a_built_in_skill_whose_tool_is_not_set_up_says_so(monkeypatch: Any) -> 
         cast(Any, object()),
         cast(Any, object()),
         skills,
-        unready_tools=lambda: {"web_search"},
+        unready_tools=lambda: {"web_search": "not set up"},
     )
     monkeypatch.setattr(listing, "_registry", cast(Any, _NoChat()))
     monkeypatch.setattr("pa.skills.listing.require_owner_channel", lambda ctx: None)
@@ -55,4 +55,59 @@ def test_a_built_in_skill_whose_tool_is_not_set_up_says_so(monkeypatch: Any) -> 
     assert "  web-search · on, but not set up" in text
     assert "  flight-search · on\n" in text
     detail = listing.detail(cast(TrustedContext, object()), "web-search").text
-    assert "not set up yet" in detail
+    assert "Its tool is not set up" in detail
+
+
+def test_a_built_in_skill_turned_off_in_the_settings_says_so_not_that_a_key_is_missing(
+    monkeypatch: Any,
+) -> None:
+    """With a key stored and PA_WEB_SEARCH=off, "not set up" would send the owner to store a key
+    they already have."""
+    skills = [
+        ShippedSkill(name="web-search", description="Use when w", body="b", tools=("web_search",)),
+    ]
+    listing = SkillListing(
+        cast(Any, object()),
+        cast(Any, object()),
+        skills,
+        unready_tools=lambda: {"web_search": "turned off in .env"},
+    )
+    monkeypatch.setattr(listing, "_registry", cast(Any, _NoChat()))
+    monkeypatch.setattr("pa.skills.listing.require_owner_channel", lambda ctx: None)
+    text = listing.render(cast(TrustedContext, object()))
+    assert "  web-search · on, but turned off in .env" in text
+    assert "not set up" not in text
+    detail = listing.detail(cast(TrustedContext, object()), "web-search").text
+    assert "Its tool is turned off in .env" in detail
+
+
+def _overview(web_search: str) -> Any:
+    from datetime import UTC, datetime
+
+    from pa.ops.tools_catalog import CatalogInputs, build_overview
+
+    return build_overview(
+        CatalogInputs(
+            mode="fixture",
+            owner="owner_fixture",
+            now=datetime(2026, 12, 8, 12, 0, tzinfo=UTC),
+            connections=(),
+            telegram_paired=False,
+            bot_username=None,
+            sites=0,
+            pages=0,
+            web_search=web_search,
+            shipped_skills=("flight-search", "web-search"),
+            chat_skills=(),
+            mcp_tools=(),
+        )
+    )
+
+
+def test_the_overview_gives_web_search_turned_off_its_own_reason_and_no_setup_step() -> None:
+    off = _overview("off")
+    search = next(s for s in off.sources if s.key == "web_search")
+    assert (search.code, search.fix) == ("search_off", None)  # a key may well be stored
+    assert next(s for s in off.skills if s.name == "web-search").note == "web_off"
+    no_key = _overview("no_key")
+    assert next(s for s in no_key.skills if s.name == "web-search").note == "no_key"
