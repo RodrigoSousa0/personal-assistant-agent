@@ -1,14 +1,14 @@
 <ESC>[38;2;249;199;79m◆<ESC>[0m <ESC>[1;38;2;249;199;79mJohn AI<ESC>[0m <ESC>[1mhealth check<ESC>[0m                         <ESC>[38;2;163;158;147mpersonal mode<ESC>[0m
 <ESC>[38;2;90;74;58m────────────────────────────────────────────────────────────<ESC>[0m
 <ESC>[1;38;2;249;199;79mThis computer<ESC>[0m
-  <ESC>[38;2;126;226;168m✓<ESC>[0m Python           3.12.13
+  <ESC>[38;2;126;226;168m✓<ESC>[0m Python   3.12.13
 <ESC>[1;38;2;249;199;79mStorage and secrets<ESC>[0m
-  <ESC>[1;38;2;255;107;107m✗<ESC>[0m Disk encryption  Not verified for the data folder
+  <ESC>[1;38;2;255;107;107m✗<ESC>[0m Storage  Not verified: disk encryption
 <ESC>[1;38;2;249;199;79mThis terminal<ESC>[0m
-  <ESC>[38;2;126;226;168m✓<ESC>[0m Colours          true colour, ember skin
-  <ESC>[38;2;255;159;90m!<ESC>[0m Background       assumed dark (Windows Terminal)
+  <ESC>[38;2;126;226;168m✓<ESC>[0m Colours     true colour, ember skin
+  <ESC>[38;2;255;159;90m!<ESC>[0m Background  assumed dark (Windows Terminal)
       <ESC>[38;2;163;158;147m→<ESC>[0m If your background is light: <ESC>[1mjohn theme light<ESC>[0m
-  <ESC>[38;2;126;226;168m✓<ESC>[0m Symbols          Unicode
-  <ESC>[38;2;126;226;168m✓<ESC>[0m Keyboard         typed commands only (no prompt_toolkit)
+  <ESC>[38;2;126;226;168m✓<ESC>[0m Symbols     Unicode
+  <ESC>[38;2;126;226;168m✓<ESC>[0m Keyboard    typed commands only (no prompt_toolkit)
 
 <ESC>[1;38;2;255;107;107m✗<ESC>[0m <ESC>[1m1 problem.<ESC>[0m Fix it, then run <ESC>[1mjohn doctor<ESC>[0m again.

@@ -241,7 +241,7 @@ def test_json_is_unchanged_by_the_new_flags(capsys: pytest.CaptureFixture[str]) 
 def doctor_with_terminal(profile_name: str, *, prefs_problem: str | None = None):  # type: ignore[no-untyped-def]
     checks = [
         Check("python", Status.OK, "3.12.13"),
-        Check("storage", Status.FAIL, "bitlocker"),
+        Check("storage", Status.FAIL, "volume_encryption: not verified"),
     ]
 
     def draw(ui: Ui) -> None:

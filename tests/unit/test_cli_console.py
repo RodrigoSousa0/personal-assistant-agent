@@ -67,7 +67,7 @@ def test_a_failing_check_opens_the_section_and_shows_every_row() -> None:
     c.step("doctor", StepState.FAILED, "storage: not verified")
     out = buffer.getvalue()
     assert out.startswith("Step 2 of 4: Checks\n")
-    assert "  ✓ Python" in out and "  ✗ Disk encryption" in out
+    assert "  ✓ Python" in out and "  ✗ Storage" in out
     assert "✗ Stopped at Checks. Storage: not verified." in out
 
 

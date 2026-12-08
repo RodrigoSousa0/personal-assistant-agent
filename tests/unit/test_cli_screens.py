@@ -50,7 +50,7 @@ def failing_checks() -> list[Check]:
         Check("data dir", Status.OK, "C:\\Users\\demo\\AppData\\Local\\personal-assistant-agent"),
         Check("mode", Status.OK, "personal (admitted only if the checks below pass)"),
         Check("secret store", Status.OK, "Windows Credential Manager works"),
-        Check("storage", Status.FAIL, "bitlocker: not verified"),
+        Check("storage", Status.FAIL, "volume_encryption: not verified"),
         Check("ollama host", Status.OK, f"{URL} (loopback)"),
         Check("ollama server", Status.OK, "version 0.40.6"),
         Check("agent model", Status.FAIL, "pa-qwen3.5-4b:8k not found; run: ollama create ..."),
@@ -62,22 +62,22 @@ DOCTOR_80 = """\
 John AI health check · personal mode
 
 This computer
-  ✓ Python           3.12.13
-  ✓ Time zones       Europe/Brussels, 25 Oct clock change handled
-  ✓ SQLite           3.53.1 (search, WAL, foreign keys)
+  ✓ Python          3.12.13
+  ✓ Time zones      Europe/Brussels, 25 Oct clock change handled
+  ✓ SQLite          3.53.1 (search, WAL, foreign keys)
 Storage and secrets
-  ✓ Data folder      C:\\Users\\demo\\AppData\\Local\\personal-assistant-agent
-  ✓ Secret store     Windows Credential Manager works
-  ✗ Disk encryption  Not verified for the data folder
+  ✓ Data folder     C:\\Users\\demo\\AppData\\Local\\personal-assistant-agent
+  ✓ Secret store    Windows Credential Manager works
+  ✗ Storage         Not verified: disk encryption
       → Turn on BitLocker or Windows device encryption, or set PA_DATA_DIR to a
         folder on an encrypted drive. Then run john doctor.
 Local model
-  ✓ Ollama           0.40.6 at http://127.0.0.1:11434 (this computer only)
-  ✗ Model            pa-qwen3.5-4b:8k is not installed
+  ✓ Ollama          0.40.6 at http://127.0.0.1:11434 (this computer only)
+  ✗ Model           pa-qwen3.5-4b:8k is not installed
       → ollama pull qwen3.5:4b
       → ollama create pa-qwen3.5-4b:8k -f models/Modelfile
-  – Context size     not checked: the model is missing
-  – Tool calling     not checked: the model is missing
+  – Context size    not checked: the model is missing
+  – Tool calling    not checked: the model is missing
 
 ✗ 2 problems. Fix the first one, then run john doctor again.
 """

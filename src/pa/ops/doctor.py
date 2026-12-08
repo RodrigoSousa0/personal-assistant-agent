@@ -12,6 +12,7 @@ import ipaddress
 import re
 import sqlite3
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -587,15 +588,43 @@ def check_admission(settings: Settings, guard: StorageGuard) -> list[Check]:
     secret_check = Check(
         "secret store",
         Status.OK if secret.passed else Status.FAIL,
-        secret.reason if secret.passed else f"secret store: {secret.reason}",
+        secret.reason,
     )
     others = [c for c in report.checks if c.name is not AdmissionCheckName.SECRET_STORE]
     bad = [c for c in others if not c.passed]
     if bad:
-        storage = Check("storage", Status.FAIL, "; ".join(f"{c.name}: {c.reason}" for c in bad))
+        detail = "; ".join(f"{c.name}: {c.reason}" for c in bad)
+        storage = Check("storage", Status.FAIL, detail)
     else:
         storage = Check("storage", Status.OK, "all storage checks passed")
     return [mode, secret_check, storage]
+
+
+# One remedy per storage check, so the fix names what actually failed (a too-old SQLite is not a
+# disk-encryption problem). Lower case without a full stop: `john onboard` adds ", then run ...".
+STORAGE_REMEDIES: dict[AdmissionCheckName, str] = {
+    AdmissionCheckName.DATA_DIR: "set PA_DATA_DIR to a folder outside the repository",
+    AdmissionCheckName.SQLITE_ENGINE: "install a newer Python 3.12 (its SQLite is too old), then "
+    "run {installer} again",
+    AdmissionCheckName.VOLUME_ENCRYPTION: "turn on BitLocker or Windows device encryption, or set "
+    "PA_DATA_DIR to a folder on an encrypted drive",
+    AdmissionCheckName.DIRECTORY_ACCESS: "keep the data folder readable by your account only "
+    "(docs/setup.md section 9), or set PA_DATA_DIR to a new folder",
+    AdmissionCheckName.RETENTION_SMOKE: "run the check again; if it keeps failing, the database "
+    "engine cannot erase message text, so do not use personal mode on this computer",
+}
+
+
+def storage_remedy(failed: Iterable[AdmissionCheckName]) -> str:
+    installer = install_command(windows=sys.platform == "win32")
+    return "; ".join(STORAGE_REMEDIES[name].format(installer=installer) for name in failed)
+
+
+def storage_remedy_for(detail: str) -> str:
+    """The remedy for a storage row's "<check>: <reason>; ..." detail; encryption when the
+    detail names no known check, as before the checks were told apart."""
+    named = [n for n in AdmissionCheckName if f"{n.value}:" in detail]
+    return storage_remedy(named or [AdmissionCheckName.VOLUME_ENCRYPTION])
 
 
 def parse_num_ctx(parameters: str) -> int | None:
@@ -976,10 +1005,6 @@ _FIXES: dict[str, str] = {
         "Sign in as a normal Windows user. The Credential Manager must store and read back a "
         "secret."
     ),
-    "storage": (
-        "Turn on BitLocker or Windows device encryption, or set PA_DATA_DIR to a folder on an "
-        "encrypted drive."
-    ),
     "calendar changes": (
         "Run `john google consent` and allow calendar changes. Until then John AI can still read "
         "your calendar."
@@ -1002,6 +1027,9 @@ def attach_fixes(checks: list[Check], settings: Settings) -> list[Check]:
     out: list[Check] = []
     for check in checks:
         template = _FIXES.get(check.name)
+        if check.name == "storage":
+            remedy = storage_remedy_for(check.detail)
+            template = f"{remedy[:1].upper()}{remedy[1:]}."
         if (
             check.status in {Status.FAIL, Status.WARN}
             and template is not None

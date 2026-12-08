@@ -982,6 +982,8 @@ Ctrl-D. `john --help` lists them too.
 | You see | What it means and what to do |
 |---|---|
 | `john doctor`: `volume_encryption` not verified | Personal mode needs the data folder's volume reported as encrypted. Turn on BitLocker or Windows device encryption, or point `PA_DATA_DIR` at an encrypted volume. Fixture mode (the default) runs none of these checks, which is why it refuses real accounts: set `PA_MODE=personal` in `.env` (section 3). |
+| `john doctor`: Storage, `directory_access` | The data folder is readable by another account. Keep it readable by your account only, or set `PA_DATA_DIR` to a new folder. A folder that does not exist yet is fine: the check reads the folder it would inherit from, and `john onboard` creates it. |
+| `john doctor`: Storage, `sqlite_engine` | This Python's SQLite is too old for personal data. Install a newer Python 3.12 and run the installer again. |
 | `personal mode refused, failed checks: ...` | Every failed check is listed. Fix each, run `john doctor`, try again. |
 | `john run is active; stop it first` | `john setup` and `john connect` need the instance lock that `john run` holds. Press Ctrl-C in its window. |
 | `no Google consent is stored` | Run sections 5.1 steps 5 and 6 again. |

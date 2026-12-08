@@ -390,3 +390,15 @@ def test_backups_row_fails_for_an_unreadable_newest_sidecar(
     checks = by_name(run_checks(settings, repo_root=tmp_path / "repo", transport=fake_ollama()))
     assert checks["backups"].status is Status.FAIL
     assert "unreadable" in checks["backups"].detail or "manifest" in checks["backups"].detail
+
+
+def test_the_storage_fix_names_the_storage_checks_that_failed() -> None:
+    from pa.ops.doctor import storage_remedy_for
+
+    sqlite_only = storage_remedy_for("sqlite_engine: SQLite 3.45.1 lacks WAL-reset fix")
+    assert "SQLite" in sqlite_only and "BitLocker" not in sqlite_only
+    both = storage_remedy_for(
+        "volume_encryption: not verified; directory_access: mode is 755, expected 700"
+    )
+    assert "BitLocker" in both and "readable by your account only" in both
+    assert "BitLocker" in storage_remedy_for("bitlocker")  # an unknown detail keeps the old fix

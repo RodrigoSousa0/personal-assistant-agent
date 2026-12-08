@@ -1952,7 +1952,7 @@ DOCTOR_NAMES = {
     "mode": "Mode",
     "data dir": "Data folder",
     "secret store": "Secret store",
-    "storage": "Disk encryption",
+    "storage": "Storage",
     "autostart": "Autostart",
     "installed command": "Command",
     "hosted model": "Claude API",

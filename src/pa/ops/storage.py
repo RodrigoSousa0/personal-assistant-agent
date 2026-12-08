@@ -89,6 +89,15 @@ class AccessProbe(Protocol):
         ...
 
 
+def nearest_existing(path: Path) -> Path:
+    """The closest folder at or above `path` that exists: what a folder created at `path`
+    inherits from (its ACL on Windows)."""
+    for candidate in (path, *path.parents):
+        if candidate.exists():
+            return candidate
+    return Path(path.anchor)
+
+
 def _run_command(argv: Sequence[str], env: Mapping[str, str]) -> tuple[int, str]:
     # No shell, a literal program path and a timeout; callers never pass free-form text.
     done = subprocess.run(  # noqa: S603  # fixed argv, shell=False, see module docstring
@@ -304,6 +313,13 @@ class IcaclsAccessProbe:
             always_allowed=(*_ALWAYS_ALLOWED, *self._well_known()),
         )
 
+    def problems_for_new(self, directory: Path) -> tuple[str, ...]:
+        """A data folder setup has not created yet inherits the ACL of its nearest existing
+        parent (`ensure_private_directory` changes nothing on Windows), so that ACL is read. It
+        is stricter than the folder will be: a parent entry that does not inherit still counts."""
+        parent = nearest_existing(directory)
+        return tuple(f"{p} (inherited from {parent})" for p in self.problems_for(parent))
+
 
 def posix_access_problems(mode: int, owner_uid: int, current_uid: int) -> tuple[str, ...]:
     problems: list[str] = []
@@ -323,6 +339,16 @@ class PosixAccessProbe:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "POSIX modes do not apply on Windows")
         info = directory.stat()
         return posix_access_problems(info.st_mode, info.st_uid, os.getuid())  # pyright: ignore[reportAttributeAccessIssue]  # POSIX only; Windows returns above
+
+    def problems_for_new(self, directory: Path) -> tuple[str, ...]:
+        """`ensure_private_directory` creates the folder as this user with mode 700, so a folder
+        setup has not created yet has nothing to report; setup must be able to create it."""
+        if self._platform == "win32":
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "POSIX modes do not apply on Windows")
+        parent = nearest_existing(directory)
+        if not os.access(parent, os.W_OK | os.X_OK):
+            return (f"{parent} does not let this user create the data folder",)
+        return ()
 
 
 def default_access_probe() -> AccessProbe:
@@ -477,12 +503,24 @@ class StorageGuard:
 
     def _check_access(self, data_dir: Path) -> AdmissionCheck:
         name = AdmissionCheckName.DIRECTORY_ACCESS
+        # A fresh install checks before setup creates the folder: judge the folder setup will
+        # make, through the probe's own rule for it. A probe without that rule fails closed.
+        rule: Callable[[Path], tuple[str, ...]] | None = getattr(
+            self._access, "problems_for_new", None
+        )
+        new = rule is not None and not data_dir.exists()
         try:
-            problems = self._access.problems_for(data_dir)
+            problems = (
+                rule(data_dir) if rule is not None and new else self._access.problems_for(data_dir)
+            )
         except Exception as exc:
             return AdmissionCheck(name, False, f"not verified ({_described(exc)})")
         if problems:
             return AdmissionCheck(name, False, "; ".join(problems))
+        if new:
+            return AdmissionCheck(
+                name, True, "not created yet; setup creates it readable by the current user only"
+            )
         return AdmissionCheck(name, True, "readable by the current user only")
 
     def _check_retention(self) -> AdmissionCheck:

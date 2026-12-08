@@ -141,6 +141,7 @@ from pa.ops.doctor import (
     format_usd_nano,
     hosted_model_problem,
     scrub_url,
+    storage_remedy_for,
     stored_hosted_key,
 )
 from pa.ops.install import install_command, owner_command
@@ -812,9 +813,6 @@ _FIXES = {
     "data dir": "set PA_DATA_DIR in .env to a folder outside the repository",
     "secret store": "the Windows Credential Manager must store and read back a secret; sign in "
     "as a normal Windows user and try again",
-    "storage": "turn on BitLocker or Windows device encryption (or point PA_DATA_DIR at an "
-    "encrypted volume) and keep the folder readable by your account only; see docs/setup.md "
-    "section 9",
 }
 
 
@@ -829,6 +827,13 @@ def _doctor_checks(ctx: OnboardContext) -> list[Check]:
     ]
 
 
+def _fix_for(failed: Check) -> str:
+    """The storage row's fix names the storage checks that failed."""
+    if failed.name == "storage":
+        return storage_remedy_for(failed.detail)
+    return _FIXES.get(failed.name, "fix it")
+
+
 def _doctor_check(ctx: OnboardContext) -> SectionStatus:
     try:
         checks = _doctor_checks(ctx)
@@ -837,7 +842,7 @@ def _doctor_check(ctx: OnboardContext) -> SectionStatus:
     failed = next((c for c in checks if c.status is Status.FAIL), None)
     if failed is None:
         return SectionStatus("doctor", True, CHECKS_FINE)
-    fix = _FIXES.get(failed.name, "fix it")
+    fix = _fix_for(failed)
     return SectionStatus(
         "doctor", False, f"{failed.name}: {failed.detail}", f"{fix}, then run {ONBOARD} doctor"
     )
@@ -862,7 +867,7 @@ def _doctor_run(ctx: OnboardContext) -> str:
         ctx.console.step(f"doctor: {check.name}", state, detail)
     failed = next((c for c in checks if c.status is Status.FAIL), None)
     if failed is not None:
-        fix = _FIXES.get(failed.name, "fix it")
+        fix = _fix_for(failed)
         raise OnboardStop(f"{failed.name}: {failed.detail}", f"{fix}, then run {ONBOARD} doctor")
     if _hosted(ctx):
         ctx.console.say(
