@@ -244,7 +244,12 @@ describe("More → Devices", () => {
     expect(within(card).getByRole("img", { name: "Download link for John's Android app" }).querySelector("path")?.getAttribute("d")).toMatch(/^M\d/)
     expect(within(card).getByRole("link", { name: "https://github.com/RodrigoSousa0/personal-assistant-agent/releases/latest/download/john-ai.apk" }))
       .toHaveAttribute("href", "https://github.com/RodrigoSousa0/personal-assistant-agent/releases/latest/download/john-ai.apk")
-    expect(within(card).getByText(/sign in to GitHub/)).toBeInTheDocument()
+    // The repository is public: installing needs no GitHub account, so no sign-in step.
+    expect(within(card).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Scan this code, download john-ai.apk and let Chrome install apps when Android asks.",
+      "Open John AI on the phone and tap Pair with QR.",
+    ])
+    expect(within(card).queryByText(/GitHub/)).toBeNull()
     expect(calls.some((c) => c.method === "POST")).toBe(false)
   })
 

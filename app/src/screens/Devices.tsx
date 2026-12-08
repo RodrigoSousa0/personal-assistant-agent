@@ -204,7 +204,6 @@ function AndroidApp() {
       <ol className="hy-secondary">
         <li>{t("devicesAppStep1")}</li>
         <li>{t("devicesAppStep2")}</li>
-        <li>{t("devicesAppStep3")}</li>
       </ol>
     </section>
   )

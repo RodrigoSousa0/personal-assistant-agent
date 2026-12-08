@@ -31,16 +31,15 @@ A release tag `v<version>` attaches a signed `john-ai.apk` and `john-ai.apk.sha2
 release. On the computer, More → Devices shows a "Get the Android app" card with a QR code for
 `https://github.com/RodrigoSousa0/personal-assistant-agent/releases/latest/download/john-ai.apk`.
 
-1. On the phone, sign in to GitHub with an account that can see this project.
-2. Scan this code, download john-ai.apk and let Chrome install apps when Android asks.
-3. Open John AI on the phone and tap Pair with QR.
+1. Scan this code, download john-ai.apk and let Chrome install apps when Android asks.
+2. Open John AI on the phone and tap Pair with QR.
 
-The repository is private, so the download only works on a phone whose browser is signed in to
-GitHub with access to it. To check the file, compare its SHA-256 with `john-ai.apk.sha256` from the
-same release. A phone with a debug build from adb cannot install the release over it (same app id,
-different signing key, so Android reports a package conflict). Uninstall the debug app first; that
-removes the phone's device key, so it must pair again. A newer release installs over the old app
-(same key, higher version code), and the version code is `MAJOR*10000 + MINOR*100 + PATCH` from the tag.
+The repository is public, so the download needs no GitHub account. To check the file, compare its
+SHA-256 with `john-ai.apk.sha256` from the same release. A phone with a debug build from adb cannot
+install the release over it (same app id, different signing key, so Android reports a package
+conflict). Uninstall the debug app first; that removes the phone's device key, so it must pair
+again. A newer release installs over the old app (same key, higher version code), and the version
+code is `MAJOR*10000 + MINOR*100 + PATCH` from the tag.
 
 ## Build
 
