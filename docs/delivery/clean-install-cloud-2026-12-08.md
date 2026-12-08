@@ -186,3 +186,36 @@ known failures remain on the branch.
    above fail on every platform.
 
 Not reproduced here (needs the local model): the chat reply that called a task `T1`.
+
+## Fixes on `slice/ad36-clean-install-fixes`
+
+Each bug above, what changed, and its test. Commits are `AD36: ...` on the branch.
+
+| Bug | Fix | Evidence |
+|---|---|---|
+| 0 installer lock | `requirements/john.lock.txt` re-exported with the command in its header | installer-style venv (`--require-hashes`) starts `john run`; `test_lock_requirements.py` |
+| 1, 2 npm lock | `app/package-lock.json` regenerated; `build_info.py` source hash | `npm ci` 0, typecheck 0, 609 vitest, `check-build` 0 |
+| 3 missing data folder | the access check judges the nearest existing parent (icacls on Windows, permissions on POSIX); a check creates nothing; a storage failure names the check that failed, and the row reads "Storage" | 6 tests in `test_storage_guard.py`, `test_doctor.py`, CLI snapshots |
+| 4 `john sources` | without a paired WhatsApp, bare `john sources` shows the overview (exit 0) | `test_cli_presentation_fixes.py` |
+| 5 silent wait | after 10 s with the turn still `waiting`, the client calls `SLOW` once: the spinner says "waiting for the model", a still terminal or screen reader prints one line (Ctrl+C, `john status`); `docs/setup.md` 7.1 rewritten | `test_terminal_harness.py`, `test_cli_keyboard_session.py` |
+| 6 export to a folder | `--out <folder>` writes the default file name inside it | `test_task_export.py` |
+| 7 demo secret store | fixture-mode doctor row off Windows says creating an instance needs the Windows Credential Manager | `test_doctor.py` |
+| 8 smaller ones | `skills` shows `on, but not set up` for a built-in skill whose tool lacks its key, in the terminal and in Telegram alike; task-edit replies drop the chat emoji; ASCII consoles get `+ x - -> ...` for `✓ ✗ · → …`; every verb accepts the look flags after it; help keeps "John AI"; a task edit that did not fit the task (typed `CommandResult.refused`) exits 1, while an edit that is already true ("already waiting") stays 0; the skill text says `john doctor` and about an hour | `test_cli_presentation_fixes.py`, `test_skill_listing_order.py`, `test_cli_screens.py`, `test_command_parity.py` |
+| 9 red main | boundary tests name the mDNS module's two socket calls and the zeroconf file; the guide test knows the desktop app reads `PA_JOHN_EXE` | policy and onboarding tests |
+| `T1` in a chat reply | code writes each task alias this turn issued as the task's handle (`#859af5`); exact issued aliases only, no regex, no other word read | `test_chat_task_handles.py`, 676 chat tests |
+| old SQLite backups, racy drain | the five erasure-backup tests skip on an engine without the supported fixes (reason given); the drain test gets a 5 s grace instead of the suite's 0.3 s, which equalled its job | both pass on 3.53.1; skipped on 3.45.1 |
+
+### Verification of the branch
+
+| Check | Exit | Result |
+|---|---|---|
+| `ruff check .`, `ruff format --check .`, `pyright` | 0, 0, 0 | clean; 0 errors |
+| `pytest -q -p no:cacheprovider`, SQLite 3.53.1 (uv Python 3.12.13) | 0 | 17278 passed, 149 skipped, 5049 deselected in 3626 s |
+| same, SQLite 3.45.1 (system Python 3.12.3) | 0 | 17273 passed, 154 skipped (the five backup tests), 5049 deselected in 3865 s |
+| web app `npm ci`, typecheck, `npm test`, `check-build` | 0 | 46 files, 609 tests; build current |
+| Android `npm ci`, `npm test` | 0 | all checks passed |
+| desktop `cargo test` | 0 | 13 passed |
+| CLI demo walk-through (doctor, status, tasks, why, tools, skills, memory, sources, step, export, `--ascii`) | as expected | doctor 1 only for "Ollama is not running"; unknown IDs and non-fitting edits exit 1 |
+
+Not done here: the local-model suite (no GPU or Ollama), `gradlew assembleDebug` (no Android SDK),
+`tauri build` (Windows target), and anything with a real account.
