@@ -997,7 +997,8 @@ def test_every_pa_variable_the_guide_names_is_read_from_the_environment_and_dote
         assert config.get("env_file") == ".env", cls  # the guide says: put it in .env
         prefix = str(config.get("env_prefix", ""))
         read |= {(prefix + name).upper() for name in cls.model_fields}
-    named = set(re.findall(r"\bPA_[A-Z][A-Z_]*\b", guide_text()))
+    # PA_JOHN_EXE is read by the desktop app (Rust) to find `john`, not by John's settings.
+    named = set(re.findall(r"\bPA_[A-Z][A-Z_]*\b", guide_text())) - {"PA_JOHN_EXE"}
 
     assert {"PA_MODE", "PA_RUN_OWNER", "PA_DATA_DIR", "PA_TELEGRAM_MINIMAL_REPLIES"} <= named
     assert named <= read, sorted(named - read)

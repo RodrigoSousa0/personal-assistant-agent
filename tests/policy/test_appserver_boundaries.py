@@ -214,7 +214,8 @@ def test_the_package_imports_no_model_provider_shell_browser_or_secret_code() ->
                 assert module in ALLOWED or any(module.startswith(a + ".") for a in ALLOWED), (
                     f"{name} imports {module}, which {path.name} may not"
                 )
-        if name != "server.py":
+        # discovery.py only names this computer for mDNS (gethostname, inet_aton): no socket opened.
+        if name not in ("server.py", "discovery.py"):
             assert "socket" not in imported(parse(name)), name
 
 
@@ -550,6 +551,7 @@ def test_starlette_and_uvicorn_are_direct_dependencies_and_none_was_added() -> N
     imports = set()
     for name in MODULES:
         imports |= {m.split(".")[0] for m in imported(parse(name))}
-    third_party = imports - {"pa", "anyio", "starlette", "uvicorn", "pydantic"}
+    assert "zeroconf" in declared  # discovery.py announces John on the Wi-Fi (AD-36)
+    third_party = imports - {"pa", "anyio", "starlette", "uvicorn", "pydantic", "zeroconf"}
     stdlib = set(__import__("sys").stdlib_module_names)
     assert not (third_party - stdlib - {"__future__"}), third_party - stdlib
