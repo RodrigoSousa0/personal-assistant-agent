@@ -1117,7 +1117,9 @@ async def test_the_supervisor_drain_waits_for_a_running_setup_job(tmp_path: Path
     from pa.ops.runtime import Supervisor
     from tests.integration.test_appserver_api import supervisor_rig
 
-    rig = supervisor_rig(tmp_path)
+    # The suite's grace (0.3 s) equals the job's sleep, so a loaded machine lost the race; the
+    # drain is what is tested here, not the length of the grace.
+    rig = supervisor_rig(tmp_path, run_shutdown_grace_s=5.0)
     sup = Supervisor(rig.settings, rig.parts, owner=OwnerId(OWNER_ID), db_path=rig.db)
     finished = threading.Event()
 

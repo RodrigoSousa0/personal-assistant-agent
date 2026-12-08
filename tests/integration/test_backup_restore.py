@@ -50,6 +50,7 @@ from pa.ops.deletion_manifest import (
     open_deletion_manifest,
     reapply_deletions,
 )
+from pa.ops.engine import has_wal_reset_fix, version_tuple
 from pa.ops.recovery import (
     RecoveryReason,
     RecoveryState,
@@ -71,6 +72,15 @@ from tests.integration.d6_support import (
     propose_move,
 )
 from tests.integration.test_deletion_manifest import MemoryBackend
+
+# On an engine older than the supported one (Ubuntu's 3.45.1), erasing an event body leaves the
+# backup's FTS5 index failing `PRAGMA integrity_check`, so the verifier refuses the backup. The
+# supported build (3.53.1, Windows and uv's Python) passes; `john doctor` already warns that an
+# older engine is for synthetic data only.
+SUPPORTED_ENGINE = pytest.mark.skipif(
+    not has_wal_reset_fix(version_tuple(sqlite3.sqlite_version)),
+    reason="FTS5 index after erasure needs the supported SQLite (3.53.1)",
+)
 
 NOW = datetime(2026, 10, 27, 12, 0, tzinfo=UTC)
 REPO = Path(__file__).resolve().parents[2]
@@ -386,6 +396,7 @@ def test_restore_with_an_unreadable_deletion_manifest_is_refused_and_changes_not
     assert not env.db.with_name(env.db.name + ".restoring").exists()
 
 
+@SUPPORTED_ENGINE
 def test_restore_with_a_manifest_older_than_the_backup_is_refused(env: Env) -> None:
     world = build_world(env.data)
     world.store.close()
@@ -462,6 +473,7 @@ def test_a_failure_while_building_the_copy_leaves_the_live_database_untouched(
 # --- 4. the key ----------------------------------------------------------------------------
 
 
+@SUPPORTED_ENGINE
 def test_verify_warns_when_the_manifest_key_was_replaced_or_the_manifest_is_behind(
     env: Env,
 ) -> None:
