@@ -578,6 +578,8 @@ export const en = {
   devicesNewCode: "New code",
   devicesClose: "Close",
   devicesFailed: "Pairing could not start. Check that John is running, then try again.",
+  devicesNoNetwork:
+    "Pairing could not start. This computer is not on a home network a phone can reach. Join your home Wi-Fi, set it as a private network, then try again.",
   devicesList: "Paired devices",
   devicesEmptyTitle: "No phone is paired",
   devicesEmptyBody: "Pair a phone to use John AI on it over your home Wi-Fi.",

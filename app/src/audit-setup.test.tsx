@@ -51,6 +51,21 @@ describe("pairing keeps what it had when it fails", () => {
     expect(calls.some((c) => c.method === "DELETE")).toBe(false)
   })
 
+  test("no home-network address says so, not that John is not running", async () => {
+    mockApi({ "POST /devices/pairing": failure(503, "source_unavailable", "No home network.") })
+    renderApp("#/more/devices")
+    fireEvent.click(await screen.findByRole("button", { name: "Pair a phone" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("not on a home network")
+    expect(screen.queryByText(/Check that John is running/)).toBeNull()
+  })
+
+  test("a pairing that fails for another reason still says to check John", async () => {
+    mockApi({ "POST /devices/pairing": failure(409, "invalid_input", "Too many.") })
+    renderApp("#/more/devices")
+    fireEvent.click(await screen.findByRole("button", { name: "Pair a phone" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("Check that John is running")
+  })
+
   test("two quick taps on Pair a phone start one pairing", async () => {
     const { calls } = mockApi({ "POST /devices/pairing": ok(pairing) })
     renderApp("#/more/devices")
