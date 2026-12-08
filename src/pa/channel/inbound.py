@@ -316,7 +316,6 @@ class OwnerChannelLoop:
         self._max_replies = max_replies
         self._window = window
         self._actions = ActionService(store)
-        self._skills = SkillListing(store, clock)
         # `pa run` passes the one over its own index and desk (D7.6w); a standalone loop has
         # neither, so its switch-ons say they cannot ask.
         self.workflows = workflows or WorkflowCommands.over(store, clock)
@@ -328,6 +327,7 @@ class OwnerChannelLoop:
         # pending disconnect codes then live only here; `build_telegram_channel` passes the one
         # that the tap handler shares, so a button redeems what this loop issued.
         self._tools = tools if tools is not None else _default_tools(store, clock, ctx)
+        self._skills = SkillListing(store, clock, unready_tools=self._tools.unready_tools)
         # The pending confirmation codes live in the service, so `john run` passes the one instance
         # that the plain-language `add_site` action uses too; a loop built without one (the
         # standalone runner, a test) gets a service of its own.

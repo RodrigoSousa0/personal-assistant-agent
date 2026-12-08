@@ -473,7 +473,10 @@ RESULT_MARKERS: dict[ResultKind, ResultMarker] = {
 }
 
 
-_ASCII_FOR = str.maketrans({"·": "-", "–": "-", "—": "-", "…": "...", "→": "->"})  # noqa: RUF001
+# The look-alike characters are what the table translates (hence the noqa).
+_ASCII_FOR = str.maketrans(
+    {"·": "-", "–": "-", "—": "-", "…": "...", "→": "->", "✓": "+", "✗": "x", "•": "*"}  # noqa: RUF001
+)
 
 
 def ascii_safe(text: str) -> str:

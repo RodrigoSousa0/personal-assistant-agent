@@ -16,14 +16,14 @@ uv run pyright; echo "pyright=$?"
 uv run pytest -q -p no:cacheprovider; echo "pytest=$?"
 ```
 
-The offline suite takes about five minutes; run it in the background when other work can
-continue.
+The offline suite takes about an hour on one core (62 minutes on a cloud machine in December
+2026); run it in the background when other work can continue.
 
 **Local model** (orchestrator only, only when Rodrigo has allowed GPU use in this session, and only
 when the change touches prompts, roles, retrieval admission or model calls):
 
 ```bash
-uv run pa doctor --load; echo "doctor=$?"
+uv run john doctor --load; echo "doctor=$?"
 uv run pytest -m local_model -q; echo "local=$?"
 ```
 

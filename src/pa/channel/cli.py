@@ -323,7 +323,9 @@ def add_owner_subcommands(commands: argparse._SubParsersAction[argparse.Argument
         "reissue": "a new approval code, when the old one is lost",
     }
     for verb in CLI_VERBS:
-        description = APPROVE_HELP if verb == "approve" else helps[verb].capitalize() + "."
+        description = (
+            APPROVE_HELP if verb == "approve" else helps[verb][:1].upper() + helps[verb][1:] + "."
+        )
         sub = commands.add_parser(
             verb,
             help=helps[verb],

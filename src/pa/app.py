@@ -454,6 +454,10 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
     run.add_argument("--db", type=Path, help="SQLite file to use (default: a temp-folder file)")
     run.add_argument("--triage", action="store_true", help="triage with the local model")
     run.add_argument("--cancel", action="store_true", help="include the synthetic cancellation")
+    # Every verb takes the look flags after it too (`john skills --ascii`, not only
+    # `john --ascii skills`); a verb that already has one keeps its own.
+    for verb in commands.choices.values():
+        add_global_flags(verb, suppress=True)
     return parser
 
 

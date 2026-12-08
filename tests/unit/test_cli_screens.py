@@ -665,3 +665,14 @@ def test_a_wrapped_log_entry_keeps_the_phrase_column_at_40() -> None:
     assert rows and all(len(ln) <= 40 for ln in lines)
     continuation = lines[lines.index(rows[0]) + 1]
     assert continuation.startswith(" " * 22) and not continuation.startswith(" " * 23)
+
+
+def test_an_ascii_console_gets_the_reply_symbols_in_their_ascii_forms() -> None:
+    """A reworded reply drawn on an ASCII console keeps its words and accented letters; only the
+    symbols a classic code page lacks are translated."""
+    reply = voice.Reply(Marker.DONE, "Step 2 ✓ done · next — Café → ok…")
+    ui, buffer = make_ui("ascii80")
+    screens.draw_reply(ui, reply)
+    out = buffer.getvalue()
+    assert "Step 2 + done - next - Café -> ok..." in out
+    assert not any(ch in out for ch in "✓·—→…")

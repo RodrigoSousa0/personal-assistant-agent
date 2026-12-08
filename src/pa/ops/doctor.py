@@ -49,7 +49,7 @@ from pa.ops.install import (
     install_command,
     owner_command,
 )
-from pa.ops.secrets import SecretStore
+from pa.ops.secrets import SecretStore, secret_store_platform
 from pa.ops.service import ServiceError, ServiceHost, read_status
 from pa.ops.setup_steps import fix_copy
 from pa.ops.storage import AdmissionCheckName, StorageGuard, find_repo_root
@@ -407,6 +407,11 @@ def _rebuild(conn: sqlite3.Connection, db_path: Path, table: str) -> Check:
 
 
 FIXTURE_NOT_NEEDED = "not needed in fixture mode"
+# Off Windows the checks still pass in fixture mode, but `john onboard instance` keeps the erasure
+# key in the Windows Credential Manager, so the row says so instead of promising nothing is needed.
+FIXTURE_OFF_WINDOWS = (
+    "not read in fixture mode; creating an instance needs the Windows Credential Manager"
+)
 
 
 def check_mcp_servers(db_path: Path | None) -> Check | None:
@@ -580,7 +585,11 @@ def check_admission(settings: Settings, guard: StorageGuard) -> list[Check]:
     if settings.mode is RuntimeMode.FIXTURE:
         return [
             mode,
-            Check("secret store", Status.OK, FIXTURE_NOT_NEEDED),
+            Check(
+                "secret store",
+                Status.OK,
+                FIXTURE_NOT_NEEDED if secret_store_platform() else FIXTURE_OFF_WINDOWS,
+            ),
             Check("storage", Status.OK, FIXTURE_NOT_NEEDED),
         ]
     report = guard.admit(settings)

@@ -95,6 +95,17 @@ class ToolsService:
         self._telegram = telegram
         self._web_search = web_search
 
+    def web_search_state(self) -> str | None:
+        """The web search state the overview shows (`WebSearchState` value), or None where this
+        service was not told (a loop built without settings)."""
+        return self._web_search()
+
+    def unready_tools(self) -> frozenset[str]:
+        """The tools John AI has but cannot run yet, for the skills list: web search without its
+        key (D5.8). Every channel asks the same service, so the chat and the terminal agree."""
+        state = self._web_search()
+        return frozenset() if state in (None, "on") else frozenset({"web_search"})
+
     # --- the entries --------------------------------------------------------------------------
 
     def overview(self, ctx: TrustedContext) -> ToolsOverview:

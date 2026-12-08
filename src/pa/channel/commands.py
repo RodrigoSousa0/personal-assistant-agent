@@ -198,6 +198,9 @@ class CommandResult:
     # The same reply with its spans (bold headings, dates, IDs and commands as code). `reply`
     # is its plain text; a channel that cannot draw spans (the terminal, minimal mode) uses it.
     styled: Styled | None = None
+    # Nothing changed because the command did not fit the task (a step that does not exist, a
+    # state that cannot take it). An edit that is already true ("already waiting") is not one.
+    refused: bool = False
 
 
 # --- the sentences the owner reads (D11.3b). Each says what happened and what to do, is fixed
@@ -894,7 +897,7 @@ class OwnerCommandHandler:
         )
         handle = task_handle(edited.obligation_id)
         if edited.revision == obligation.revision:
-            return _warning(label("due_unchanged"), handle)
+            return _warning(label("due_unchanged"), handle, refused=False)
         builder = StyledBuilder().add(f"{GLYPHS[Marker.DONE][0]} {label('due_set')} ")
         builder.due(edited.due).add("\n").add(handle, Mark.CODE)
         styled = builder.build()
@@ -927,7 +930,7 @@ class OwnerCommandHandler:
             now=now,
         )
         if edited.revision == obligation.revision:
-            return _warning(label("title_unchanged"), handle)
+            return _warning(label("title_unchanged"), handle, refused=False)
         styled = _short_reply(Marker.DONE, label("renamed"), handle)
         return CommandResult(executed=True, reply=styled.text, styled=styled)
 
@@ -986,7 +989,7 @@ class OwnerCommandHandler:
         oid = obligation.obligation_id
         handle = task_handle(oid)
         if obligation.state is ObligationState.WAITING_EXTERNAL:
-            return _warning(label("already_waiting"), handle)
+            return _warning(label("already_waiting"), handle, refused=False)
         refused = self._finished_or_proposed(obligation, "cannot_wait")
         if refused is not None:
             return refused
@@ -1062,7 +1065,7 @@ class OwnerCommandHandler:
         change = steps.mark(ctx, oid, decision.step, target, now=now)
         if not change.changed:
             key = "step_already_done" if target is StepState.DONE else "step_already_skipped"
-            return _warning(label(key), handle)
+            return _warning(label(key), handle, refused=False)
         done, counted = step_progress(steps.steps(ctx, oid))
         word = "step_marked_done" if target is StepState.DONE else "step_marked_skipped"
         line = f"{label(word)} ({decision.step})" + (f" \u00b7 {done}/{counted}" if counted else "")
@@ -1460,11 +1463,12 @@ def _short_reply(marker: Marker | str, text: str, ident: str) -> Styled:
     return StyledBuilder().add(f"{glyph} {text}\n").add(ident, Mark.CODE).build()
 
 
-def _warning(text: str, ident: str) -> CommandResult:
-    """A reply that changed nothing: `⚠️ <text> Nothing changed.` and the ID last."""
+def _warning(text: str, ident: str, *, refused: bool = True) -> CommandResult:
+    """A reply that changed nothing: `⚠️ <text> Nothing changed.` and the ID last. `refused` is
+    False where what was asked is already true, so a script does not see it as a failure."""
     text = f"{text[:1].upper()}{text[1:]}"
     styled = _short_reply(Marker.UNKNOWN, f"{text} {label('nothing_changed')}.", ident)
-    return CommandResult(executed=False, reply=styled.text, styled=styled)
+    return CommandResult(executed=False, reply=styled.text, styled=styled, refused=refused)
 
 
 def _only_proposed(oid: str) -> CommandResult:

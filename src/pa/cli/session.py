@@ -31,7 +31,7 @@ from pa.channel.owner_text import ascii_line, task_handle
 from pa.channel.quiet_hours import QuietHours
 from pa.cli import activity, screens, voice, words
 from pa.cli.appearance import run_skin, run_theme
-from pa.cli.harness_client import STAGE
+from pa.cli.harness_client import SLOW, STAGE
 from pa.cli.local_channel import LocalOwnerChannel, LocalResult, ReplyKind
 from pa.cli.prefs import PrefsLoad
 from pa.cli.render import Marker, Ui, mask_id, short_id, shorten, strip_controls, t
@@ -498,7 +498,8 @@ class Session:
         With a key watcher the answer runs on a helper thread so Esc or Ctrl-C can stop the
         waiting (the model call itself cannot be cancelled; its effects are recorded as usual)."""
         ui = self._ui
-        callback = self._on_activity if ui.profile.live and not ui.profile.screen_reader else None
+        live = ui.profile.live and not ui.profile.screen_reader
+        callback = self._on_activity if live else self._on_slow
         channel = self._s.channel
 
         def run() -> LocalResult:
@@ -543,8 +544,17 @@ class Session:
         if tool == STAGE:  # the harness's stage: replace the one spinner line, print nothing
             self._set_stage(category or "")
             return
+        if tool == SLOW:
+            self._set_stage(words.waiting_for_model_stage(self._s.language))
+            return
         line = activity.activity_line(tool, category, self._s.language)
         self._ui.activity(line.family, line.phrase)
+
+    def _on_slow(self, tool: str, _category: str | None) -> None:
+        """Without a spinner (a screen reader, a pipe) nothing is drawn per tool call, but a
+        question the model has not started on gets one line, so the wait is never silent."""
+        if tool == SLOW:
+            self._ui.line(words.waiting_for_model(self._s.language))
 
     def _draw_turn(self, reply: Reply) -> None:
         """A turn on a terminal or for a screen reader (v2 section 2.7): the model's words in the
@@ -1099,7 +1109,7 @@ class Session:
             name, result.text, category=result.category, source_label=source_label, subject=subject
         )
         screens.draw_reply(self._ui, reply)
-        self.failed = self.failed or result.refused
+        self.failed = self.failed or result.refused or result.declined
         self._cache.at = -1.0  # the lists changed
 
     # --- resolving what was typed -----------------------------------------------------------------

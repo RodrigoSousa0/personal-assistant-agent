@@ -317,20 +317,32 @@ def test_activity_lines_follow_the_transport_language(db: World, tmp_path: Path)
     assert "consultou a tua agenda" in out
 
 
-def test_without_a_live_terminal_there_are_no_activity_lines_and_no_callback(
-    db: World, tmp_path: Path
-) -> None:
+def test_without_a_live_terminal_there_are_no_activity_lines(db: World, tmp_path: Path) -> None:
+    """The callback a terminal that cannot animate gets draws nothing per tool call; only a
+    question the model has not started on gets its one line (below)."""
     ask = ReportingAsk([("calendar_read", None)])
     svc = services_with_ask(db, tmp_path, ask)
     _, out, _ = run_session(db, tmp_path, prompt=FakePrompt(["hello?", "/quit"]), svc=svc)
-    assert not ask.activity_given and "┊" not in out
+    assert "┊" not in out and "Waiting for the model" not in out
+
+
+def test_without_a_live_terminal_a_question_the_model_has_not_started_on_gets_one_line(
+    db: World, tmp_path: Path
+) -> None:
+    from pa.cli.harness_client import SLOW, STAGE
+
+    ask = ReportingAsk([(STAGE, "waiting"), (SLOW, None)])
+    svc = services_with_ask(db, tmp_path, ask)
+    _, out, _ = run_session(db, tmp_path, prompt=FakePrompt(["hello?", "/quit"]), svc=svc)
+    assert out.count("Waiting for the model") == 1 and "Ctrl+C" in out
+    assert "┊" not in out
 
 
 def test_the_screen_reader_gets_one_working_line_and_no_activity(db: World, tmp_path: Path) -> None:
     ask = ReportingAsk([("calendar_read", None)])
     svc = services_with_ask(db, tmp_path, ask)
     _, out, _ = run_session(db, tmp_path, typed=("hello?",), svc=svc, profile="sr80", live=True)
-    assert out.count("Working on it...") == 1 and "┊" not in out and not ask.activity_given
+    assert out.count("Working on it...") == 1 and "┊" not in out
 
 
 def test_an_ask_path_without_activity_is_called_the_old_way(db: World, tmp_path: Path) -> None:
@@ -860,11 +872,11 @@ def test_a_menu_choice_echoes_the_handle_and_sends_the_full_id(
     assert "/done #0f3a9c" in out and long_id not in out and "obl_0f3a9c" not in out
 
 
-def test_h2b_a_stage_change_prints_no_line_and_a_non_live_terminal_gets_no_callback(
+def test_h2b_a_stage_change_prints_no_line_on_a_live_or_a_still_terminal(
     db: World, tmp_path: Path
 ) -> None:
     """The stage replaces the spinner's label (`test_the_spinner_label_can_be_replaced`); it never
-    adds a line, and a terminal that cannot animate is never given the callback."""
+    adds a line, and a terminal that cannot animate draws nothing for it either."""
     from pa.cli.harness_client import STAGE
 
     calls: list[tuple[str, str | None]] = [(STAGE, "model 1/8"), (STAGE, "tool calendar 2/8")]
@@ -876,8 +888,8 @@ def test_h2b_a_stage_change_prints_no_line_and_a_non_live_terminal_gets_no_callb
     assert ask.activity_given and "┊" not in out and "model 1/8" not in out
     quiet = ReportingAsk(calls)
     svc = services_with_ask(db, tmp_path, quiet)
-    run_session(db, tmp_path, prompt=FakePrompt(["hello?", "/quit"]), svc=svc)
-    assert not quiet.activity_given
+    _, still, _ = run_session(db, tmp_path, prompt=FakePrompt(["hello?", "/quit"]), svc=svc)
+    assert "model 1/8" not in still and "┊" not in still
 
 
 def test_h3_stop_without_john_run_says_nothing_is_running(db: World, tmp_path: Path) -> None:

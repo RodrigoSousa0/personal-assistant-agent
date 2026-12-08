@@ -35,3 +35,24 @@ class _NoChat:
 
     def list_versions(self, ctx: object) -> list[object]:
         return []
+
+
+def test_a_built_in_skill_whose_tool_is_not_set_up_says_so(monkeypatch: Any) -> None:
+    """`john sources` shows web search without a key as not usable; the skills list agrees."""
+    skills = [
+        ShippedSkill(name="flight-search", description="Use when f", body="b", tools=("offers",)),
+        ShippedSkill(name="web-search", description="Use when w", body="b", tools=("web_search",)),
+    ]
+    listing = SkillListing(
+        cast(Any, object()),
+        cast(Any, object()),
+        skills,
+        unready_tools=lambda: {"web_search"},
+    )
+    monkeypatch.setattr(listing, "_registry", cast(Any, _NoChat()))
+    monkeypatch.setattr("pa.skills.listing.require_owner_channel", lambda ctx: None)
+    text = listing.render(cast(TrustedContext, object()))
+    assert "  web-search · on, but not set up" in text
+    assert "  flight-search · on\n" in text
+    detail = listing.detail(cast(TrustedContext, object()), "web-search").text
+    assert "not set up yet" in detail

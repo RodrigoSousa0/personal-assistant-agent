@@ -127,6 +127,12 @@ def _platform() -> str:
     return sys.platform
 
 
+def secret_store_platform() -> bool:
+    """Whether this platform has the approved secret store at all (Windows), without opening
+    it: a screen that reads no secret can still say that setup will need one."""
+    return _platform() == "win32"
+
+
 def _new_winvault_backend() -> SecretBackend:
     """Build the Windows Credential Manager backend; import is lazy so other platforms load."""
     try:

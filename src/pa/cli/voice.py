@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -689,7 +690,7 @@ def reword_reply(
     if command in TASK_EDIT_COMMANDS and "Nothing changed" in text:
         # The chat's fixed line for an edit that did not fit the task; the ID is its last line.
         head, _, ident = text.rpartition("\n")
-        return Reply(Marker.SKIPPED, f"{head.removeprefix('⚠️ ')} {ident}".strip())
+        return Reply(Marker.SKIPPED, f"{strip_chat_mark(head)} {ident}".strip())
     if text == "Command recognised; not available yet.":
         return Reply(Marker.ATTENTION, f"/{command} is not available in this session yet.")
     name = source_label or "the source"
@@ -725,7 +726,21 @@ def reword_reply(
     if text.startswith(("✅ Correction recorded", "✅ Correction already recorded")):
         done = "already " if "already" in text else ""
         return Reply(Marker.DONE, f"Correction {done}recorded.")
+    if command in TASK_EDIT_COMMANDS:
+        # The chat's own leading mark (an emoji); the Reply draws the session's marker.
+        return Reply(Marker.DONE, strip_chat_mark(text))
     return Reply(Marker.DONE, text)
+
+
+def strip_chat_mark(text: str) -> str:
+    """`✅ Renamed` -> `Renamed`: drop the symbols (and their emoji joiners and variation
+    selectors) that open a chat reply. Letters, digits and punctuation are never dropped."""
+    index = 0
+    while index < len(text) and (
+        unicodedata.category(text[index]) == "So" or text[index] in "\ufe0f\u200d "
+    ):
+        index += 1
+    return text[index:]
 
 
 def command_argument_hint(source_label: str | None) -> str:

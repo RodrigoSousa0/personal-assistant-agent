@@ -16,7 +16,7 @@ from the transport binding, never from the command's text). The worker never cal
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -88,9 +88,17 @@ class SkillListing:
     """Reads and switches the skills for one owner."""
 
     def __init__(
-        self, store: Store, clock: Clock, shipped: Sequence[ShippedSkill] | None = None
+        self,
+        store: Store,
+        clock: Clock,
+        shipped: Sequence[ShippedSkill] | None = None,
+        *,
+        unready_tools: Callable[[], Collection[str]] = frozenset,
     ) -> None:
         self._registry = SkillRegistry(store, clock)
+        # The tools that exist but cannot run yet (web search without a key), so a built-in
+        # skill that reveals one says so, as `john sources` does, instead of a bare "on".
+        self._unready_tools = unready_tools
         # By name, whatever order the caller or the file system gave: every channel lists the same.
         self._shipped = tuple(
             sorted(shipped_skills() if shipped is None else shipped, key=lambda s: s.name)
@@ -130,8 +138,10 @@ class SkillListing:
             "",
             "Built in",
         ]
+        unready = set(self._unready_tools())
         for skill in self._shipped:
-            lines.append(f"  {skill.name} · on")
+            waiting = unready.intersection(skill.tools)
+            lines.append(f"  {skill.name} · on" + (", but not set up" if waiting else ""))
             lines.append(f"    {_clean(skill.description)}")
         lines.append("Written by John AI")
         if chat:
@@ -169,7 +179,12 @@ class SkillListing:
                     [
                         f"{name} · built-in skill",
                         "",
-                        "✓ On. It ships with John AI.",
+                        "✓ On. It ships with John AI."
+                        + (
+                            " Its tool is not set up yet: john sources shows how."
+                            if set(self._unready_tools()).intersection(shipped.tools)
+                            else ""
+                        ),
                         "",
                         f"  What it does      {_clean(shipped.description)}",
                         f"  Tools it reveals  {', '.join(shipped.tools)}",

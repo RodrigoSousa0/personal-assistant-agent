@@ -162,6 +162,9 @@ class LocalResult:
     item_id: str = ""
     # The router refused the line because its transport ID was already handled (a replay).
     replayed: bool = False
+    # A task edit that changed nothing because it did not fit the task (`CommandResult.refused`):
+    # the reply is drawn as usual, and a verb run on its own exits 1.
+    declined: bool = False
 
     @property
     def refused(self) -> bool:
@@ -212,7 +215,6 @@ class LocalOwnerChannel:
         # the router, atomically and across a restart.
         self._probe = _SeenProbe(seen if seen is not None else InMemorySeenMessages())
         self._router = OwnerRouter(self._config, self._probe, clock)
-        self._skills = SkillListing(store, clock)
         # The supervisor passes the one over its own index and desk (D7.6w).
         self.workflows = workflows or WorkflowCommands.over(store, clock)
         # The confirmation desk's count, when this channel lives in the supervisor's process;
@@ -227,6 +229,7 @@ class LocalOwnerChannel:
             if tools is not None
             else ToolsService(store, clock, mode=mode.value, actions=SourceActions(store, clock))
         )
+        self._skills = SkillListing(store, clock, unready_tools=self.tools.unready_tools)
         self._handler = OwnerCommandHandler(
             ApprovalService(store),
             OwnerCommandServices(
@@ -347,7 +350,8 @@ class LocalOwnerChannel:
             )
         if not isinstance(routed, OwnerCommand | ObligationDecision):
             raise PaError(ErrorCategory.INVALID_INPUT, "not an owner command")
-        return LocalResult(self._handler.handle(self.ctx, routed, now).reply)
+        handled = self._handler.handle(self.ctx, routed, now)
+        return LocalResult(handled.reply, declined=handled.refused)
 
     def _memory_request(self, request: MemoryRequest) -> LocalResult:
         """The same service as Telegram, on the CLI channel. The listing is said by the voice when

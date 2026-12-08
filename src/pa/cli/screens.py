@@ -37,7 +37,7 @@ from pa.cli.render import (
     shorten_path,
     t,
 )
-from pa.cli.theme import ASCII, UNICODE, Role
+from pa.cli.theme import ASCII, UNICODE, Role, ascii_safe
 from pa.cli.views import (
     BannerView,
     DoctorView,
@@ -375,7 +375,8 @@ def draw_reply(ui: Ui, reply: voice.Reply, taken: Sequence[str] = ()) -> None:
     """A reworded command reply: one marker line, then its fix at indent 2. A reply of several
     lines (the `/memory` listing) keeps them: the first carries the marker, the rest are drawn at
     indent 2, so a list is never wrapped into one paragraph."""
-    first, *rest = reply.text.splitlines() or [""]
+    text = reply.text if ui.profile.unicode else ascii_safe(reply.text)
+    first, *rest = text.splitlines() or [""]
     ui.line(ui.marker(reply.marker), " ", with_ids(ui, first, taken), hang=2)
     for piece in rest:
         if piece.strip():
