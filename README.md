@@ -9,8 +9,9 @@ default the model runs on your GPU through Ollama and personal data stays on you
 opt in to the Claude API ([docs/setup.md](docs/setup.md), section 4.1), the prompts, which hold
 text from your sources, are sent to api.anthropic.com instead.
 
-**Status: v2.5.0 (6 December 2026).** Complete and runnable, not perfect. What is new since
-v2.0.0 (the paired phone, the app doing what the command line does, hold to approve, and the
+**Status: v2.6.0 (8 December 2026).** Complete and runnable, not perfect. 2.6.0 adds the Android
+app (installed by QR from the release, see [android-app/README.md](android-app/README.md)), the
+Windows desktop app and the redesigned phone screens. What is new since v2.0.0 (the paired phone, the app doing what the command line does, hold to approve, and the
 delivery-day fixes) is in [docs/delivery/release-2.5.0.md](docs/delivery/release-2.5.0.md);
 older notes are in [docs/release-v2.md](docs/release-v2.md), [docs/archive/release-v1.1.md](docs/archive/release-v1.1.md)
 and [docs/archive/release-v1.md](docs/archive/release-v1.md); the dated evidence is in

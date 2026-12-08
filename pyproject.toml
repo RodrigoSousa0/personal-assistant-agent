@@ -1,6 +1,6 @@
 [project]
 name = "personal-assistant-agent"
-version = "2.5.0"
+version = "2.6.0"
 description = "Local, proactive personal assistant agent (Howest Generative AI project)."
 readme = "README.md"
 authors = [
