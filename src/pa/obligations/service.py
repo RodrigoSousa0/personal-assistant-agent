@@ -183,14 +183,19 @@ def decide(
             return Decision(Action.LINK, open_candidates[0])
         if open_candidates:
             return Decision(Action.AMBIGUOUS, None)
-    elif _is_dated(command.due):
+    elif command.kind in _RESTATED_KINDS and _is_dated(command.due):
         # The key carries the quoted words, so "15 January 2027" and "January 15, 2027" in one
-        # thread differ even though they resolve to the same due window. Exactly one open task
-        # of this kind with that window is the same obligation; two or none never guess.
+        # thread differ even though they resolve to the same due window. For a deadline or a bill
+        # (a reminder restates the date) exactly one open task of this kind with that window is
+        # the same obligation; two or none never guess. Meetings, trips and the rest are left
+        # apart: two dinners on one Friday in one chat are two plans.
         same_window = [c for c in open_candidates if _same_window(c.due, command.due)]
         if len(same_window) == 1:
             return Decision(Action.LINK, same_window[0])
     return Decision(Action.CREATE, None)
+
+
+_RESTATED_KINDS = frozenset({ObligationKind.DEADLINE, ObligationKind.BILL})
 
 
 def _window_span(window: TimeWindow) -> tuple[object, ...]:

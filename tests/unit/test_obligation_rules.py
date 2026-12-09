@@ -157,22 +157,38 @@ def _day(day: int, label: str) -> TimeWindow:
 
 def test_same_chat_same_resolved_day_different_quote_links() -> None:
     # One thread, two spellings of the same date: the keys differ, the due window does not.
-    first = obligation(command(when="15 january 2027|2027-01-15", due=_day(15, "15 January 2027")))
-    again = command(when="january 15, 2027|2027-01-15", due=_day(15, "January 15, 2027"))
+    first = obligation(
+        command(
+            kind=ObligationKind.DEADLINE,
+            when="15 january 2027|2027-01-15",
+            due=_day(15, "15 January 2027"),
+        )
+    )
+    again = command(
+        kind=ObligationKind.DEADLINE,
+        when="january 15, 2027|2027-01-15",
+        due=_day(15, "January 15, 2027"),
+    )
     assert decide(again, None, (first,)) == Decision(Action.LINK, first)
 
 
 def test_same_chat_two_matching_days_is_not_linked_blindly() -> None:
-    one = obligation(command(when="a|x", due=_day(15, "a")), n=1)
-    two = obligation(command(when="b|x", due=_day(15, "b")), n=2)
-    decision = decide(command(when="c|x", due=_day(15, "c")), None, (one, two))
+    one = obligation(deadline(when="a|x", due=_day(15, "a")), n=1)
+    two = obligation(deadline(when="b|x", due=_day(15, "b")), n=2)
+    decision = decide(deadline(when="c|x", due=_day(15, "c")), None, (one, two))
     assert decision.action is not Action.LINK
     assert decision == Decision(Action.CREATE, None)
 
 
 def test_different_day_same_chat_still_creates() -> None:
-    first = obligation(command(when="15 january 2027|x", due=_day(15, "15 January 2027")))
-    other = command(when="16 january 2027|y", due=_day(16, "16 January 2027"))
+    first = obligation(
+        command(
+            kind=ObligationKind.DEADLINE, when="15 january 2027|x", due=_day(15, "15 January 2027")
+        )
+    )
+    other = command(
+        kind=ObligationKind.DEADLINE, when="16 january 2027|y", due=_day(16, "16 January 2027")
+    )
     assert decide(other, None, (first,)) == Decision(Action.CREATE, None)
 
 
@@ -349,3 +365,14 @@ def test_a_link_from_an_earlier_window_never_moves_updated_at_backwards() -> Non
     existing = obligation(command(at=T0 + timedelta(hours=2)))
     linked = plan_link(existing, command(refs=(evidence(2),), at=T0))
     assert linked is not None and linked.updated_at == existing.updated_at
+
+
+def test_two_meetings_on_one_day_in_one_chat_stay_apart() -> None:
+    """AUDIT6: only deadlines and bills merge by their day; two plans on one Friday are two."""
+    dinner = obligation(command(kind=ObligationKind.MEETING, when="a|x", due=_day(15, "a")))
+    cinema = command(kind=ObligationKind.MEETING, when="b|x", due=_day(15, "b"))
+    assert decide(cinema, None, (dinner,)) == Decision(Action.CREATE, None)
+
+
+def deadline(**kwargs: object) -> ObligationLinkCommand:
+    return command(kind=ObligationKind.DEADLINE, **kwargs)  # type: ignore[arg-type]  # test helper forwards typed keywords

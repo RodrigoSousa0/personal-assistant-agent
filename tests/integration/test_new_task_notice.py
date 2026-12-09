@@ -388,12 +388,8 @@ def flood(w: World, count: int, *, first: int = 0) -> list[str]:
                 state=ObligationState.PROPOSED,
                 tentative=True,
                 title=f"Synthetic invitation {i}",
-                # Its own day: the same kind, chat and day is one task (AUDIT6), so a shared day
-                # would merge the flood into one obligation.
                 due=TimeWindow(
-                    start_day=date(2026, 11, 1) + timedelta(days=i),
-                    zone="Europe/Brussels",
-                    uncertain=False,
+                    start_day=date(2026, 10, 30), zone="Europe/Brussels", uncertain=False
                 ),
                 when_key=normalise_when(f"synthetic dinner number {i}"),
                 evidence=(_evidence(3),),
