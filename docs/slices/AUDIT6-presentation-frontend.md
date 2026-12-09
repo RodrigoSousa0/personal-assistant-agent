@@ -214,7 +214,10 @@ messages, the new-task notice (with its buttons) and then the prepared notice wi
    in Memory.
 7. **During the flagship, keep other sources quiet if you can.** Since migration 047 a new message
    no longer wipes the flight options, but the preparation's text still goes with it; "Pause
-   reading" on Gmail in More > Sources now works and keeps the options.
+   reading" on Gmail in More > Sources now works and keeps the options. **Do not ask John for a
+   second trip in chat during the flagship:** the owner has one destination slot, so a second
+   trip corrects the fact the first trip's options were built from and migration 048 retires
+   them (correct for a corrected fact, but it empties the screen you are presenting).
 8. **Leho:** if Setup > Sites says "The page changed", do not show it live. Save the Leho start
    page (Ctrl+S, "Webpage, complete") after the demo, so the reader can be written from it (S11).
 9. **Warm the model:** `john doctor --load` just before, or `OLLAMA_KEEP_ALIVE=-1`. On Claude,
