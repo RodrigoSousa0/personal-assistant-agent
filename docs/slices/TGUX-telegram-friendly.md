@@ -121,4 +121,14 @@ Catch-up summary:
 
 ## Integration (orchestrator)
 
-- Merged as commit: (filled in at merge)
+- Merged to `main` as the TGUX commits on top of `0de6db05` (`git log --oneline -3 origin/main`
+  names them); pull `main` onto the laptop and restart `john run`.
+- Checks run on the branch: `ruff check .` 0, `ruff format --check .` 0, `pyright` 0 (Linux and
+  `--pythonplatform Windows`); `tests/unit`, `tests/policy`, `tests/contract` (9,329 passed after
+  the two fixes, then the touched files again); targeted integration files `test_new_task_notice`,
+  `test_task_handles`, `test_briefing`, `test_telegram_buttons`, `test_telegram_buttons_fixes`,
+  `test_phone_link_notices`, `test_end_to_end`, `test_flagship_join`, `test_delivery_reliability`
+  all passed.
+- **Not run:** the full integration suite. The owner asked to skip it for time (9 Dec); CI on
+  `main` runs it. `tests/local/test_end_to_end_local.py` was edited for the new line order but not
+  run (real model, laptop only).
