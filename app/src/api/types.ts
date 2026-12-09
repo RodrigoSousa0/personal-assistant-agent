@@ -184,6 +184,8 @@ export interface MemoryNote {
   last_used_at: string | null
   created_at: string
   updated_at: string
+  /** A saved language preference: `text` is then a bare language code ("en"), named by the app. */
+  language: boolean
   sources: MemorySource[]
 }
 

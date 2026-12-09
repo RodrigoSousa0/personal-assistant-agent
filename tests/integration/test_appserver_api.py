@@ -1162,6 +1162,22 @@ def test_learning_reads_the_stored_policy(
     assert get_json(api_client, "/api/v1/memory")["learning"] == shown
 
 
+def test_a_language_note_is_marked_so_the_app_can_name_it(rig: Rig, api_client: TestClient) -> None:
+    # A language preference is saved as the bare code ("en"); the app names it. Only the bit is
+    # sent: a note's key is not validated text.
+    OwnerNotes(rig.w.store, rig.w.clock).save(
+        owner_chat(),
+        kind=NoteKind.PROFILE,
+        text="en",
+        source=NoteSource.OWNER_STATED,
+        turn_id="turn_language",
+        key="language",
+    )
+    notes = get_json(api_client, "/api/v1/memory")["notes"]
+    assert next(n for n in notes if n["text"] == "en")["language"] is True
+    assert next(n for n in notes if n["text"].startswith(MARK["note"]))["language"] is False
+
+
 def test_last_used_is_null_until_a_note_is_really_used(rig: Rig, api_client: TestClient) -> None:
     notes = get_json(api_client, "/api/v1/memory")["notes"]
     assert all(n["last_used_at"] is None for n in notes)

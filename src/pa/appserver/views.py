@@ -19,6 +19,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pa import __version__
+from pa.agents.chat_context import LANGUAGE_KEY
 from pa.agents.fact_keys import FactKey
 from pa.agents.prepared_offers import stored_offers
 from pa.appserver.build_info import SOURCE_SHA256
@@ -751,6 +752,8 @@ def memory(d: ViewDeps) -> dict[str, object]:
             "last_used_at": _last_used(e.note),
             "created_at": _utc_text(e.note.created_at),
             "updated_at": _utc_text(e.note.updated_at),
+            # A language preference is stored as a bare code ("en"): the app names it.
+            "language": e.note.key == LANGUAGE_KEY,
             "sources": _origins(e.sources, hidden),
         }
         for e in MemoryView(d.store, d.clock).entries(d.ctx)

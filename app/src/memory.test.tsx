@@ -202,6 +202,15 @@ describe("Memory", () => {
     expect(within(line).getByText("Someone by email")).toBeInTheDocument()
   })
 
+  test("a saved language preference reads as the language's name, not its bare code", async () => {
+    const lang = { ...memory.notes[0]!, id: "l1", kind: "profile", text: "pt", language: true }
+    mockApi({ "/memory": ok({ ...memory, notes: [...memory.notes, lang] }) })
+    renderApp("#/memory")
+    await showMemoryList()
+    expect(await screen.findByText("Language: Portuguese")).toBeInTheDocument()
+    expect(screen.queryByText("pt")).toBeNull()
+  })
+
   test("only the owner's kept note says 'you told John directly'; any other item without a source says none is kept (D14)", async () => {
     const lone = { ...memory.notes[0]!, id: "x1", text: "A note John made", source: "derived" as const, sources: [] }
     mockApi({ "/memory": ok({ ...memory, notes: [...memory.notes, lone] }) })

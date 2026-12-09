@@ -54,6 +54,7 @@ export const en = {
   dueBy: "by {when}",
   dueAt: "at {when}",
   dueOn: "on {when}",
+  noteLanguage: "Language: {name}",
   dateNotCertain: "Date not fixed yet",
   noDate: "No date yet",
   kindTravel: "Trip",

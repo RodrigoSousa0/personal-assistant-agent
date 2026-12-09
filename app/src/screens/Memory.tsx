@@ -10,7 +10,7 @@ import { HeldCard } from "@/components/tools/parts"
 import { Waiting } from "@/components/Waiting"
 import { Badge as Pill, DataView, EmptyState, SectionTitle, SegmentedControl, Text } from "@/components/ui"
 import { useI18n, type T } from "@/i18n"
-import { formatInstant, valueText } from "@/lib/format"
+import { formatInstant, readableNotes, valueText } from "@/lib/format"
 import { digestKindLabel, factTitle, predicateLabel, relationLabel, skillName, sourceLabel } from "@/lib/labels"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
@@ -996,7 +996,7 @@ export function MemoryScreen() {
         </EmptyState>
       }
     >
-      {(data) => <MemoryBody data={data} />}
+      {(data) => <MemoryBody data={readableNotes(data, t)} />}
     </DataView>
   )
 }

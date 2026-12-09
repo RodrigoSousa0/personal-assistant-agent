@@ -291,6 +291,7 @@ export function buildSeed(now: number, base: SeedBase): Seed {
     last_used_at: used === null ? null : at(-used, 10, 0),
     created_at: at(-created, 18, 0),
     updated_at: at(-(changed ?? created), 18, 0),
+    language: false,
     sources,
   })
   const fact = (

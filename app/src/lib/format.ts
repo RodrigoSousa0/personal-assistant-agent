@@ -1,4 +1,4 @@
-import type { Task } from "@/api/types"
+import type { Memory, Task } from "@/api/types"
 import type { T } from "@/i18n"
 import { zonedDate } from "@/lib/dayTime"
 
@@ -99,4 +99,19 @@ export function formatDue(
   return t("dueAt", {
     when: sameDay ? formatTime(task.due, zone) : formatInstant(task.due, zone),
   })
+}
+
+/** A saved language preference is stored as its code ("pt"); the owner reads the language's name. */
+export function readableNotes(memory: Memory, t: T): Memory {
+  const named = (code: string): string => {
+    try {
+      return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code
+    } catch {
+      return code // not a language code: shown as stored
+    }
+  }
+  return {
+    ...memory,
+    notes: memory.notes.map((n) => (n.language && n.text ? { ...n, text: t("noteLanguage", { name: named(n.text) }) } : n)),
+  }
 }
