@@ -27,7 +27,7 @@ conversation, so the brief and `AGENTS.md` are your whole context.
    (`uv run python -c "import inspect, <mod>; print(inspect.signature(<obj>))"`, or context7 if
    available). Do not copy Pydantic AI v1 or 2.0 examples without checking.
 6. Run `uv run ruff check . ; uv run ruff format --check . ; uv run pyright ; uv run pytest` and fix
-   until all pass. Do not run `-m local_model` tests or `pa probe`; the GPU is reserved for the
+   until all pass. Do not run `-m local_model` tests or `john probe`; the GPU is reserved for the
    orchestrator.
 7. Update your tasks' entries in `docs/delivery/traceability.toml` (status, code, tests, gap) and
    run `uv run pytest tests/unit/test_traceability.py -q`.
