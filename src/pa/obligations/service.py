@@ -183,7 +183,26 @@ def decide(
             return Decision(Action.LINK, open_candidates[0])
         if open_candidates:
             return Decision(Action.AMBIGUOUS, None)
+    elif _is_dated(command.due):
+        # The key carries the quoted words, so "15 January 2027" and "January 15, 2027" in one
+        # thread differ even though they resolve to the same due window. Exactly one open task
+        # of this kind with that window is the same obligation; two or none never guess.
+        same_window = [c for c in open_candidates if _same_window(c.due, command.due)]
+        if len(same_window) == 1:
+            return Decision(Action.LINK, same_window[0])
     return Decision(Action.CREATE, None)
+
+
+def _window_span(window: TimeWindow) -> tuple[object, ...]:
+    return (window.start, window.end, window.start_day, window.end_day)
+
+
+def _is_dated(window: TimeWindow) -> bool:
+    return any(part is not None for part in _window_span(window))
+
+
+def _same_window(left: TimeWindow, right: TimeWindow) -> bool:
+    return _is_dated(left) and _window_span(left) == _window_span(right)
 
 
 def _owner_engaged(conn: sqlite3.Connection, obligation: Obligation) -> bool:
