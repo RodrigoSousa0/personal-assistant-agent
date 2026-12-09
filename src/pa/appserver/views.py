@@ -163,12 +163,14 @@ def status(d: ViewDeps) -> dict[str, object]:
     out = status_to_json(view)
     # What this screen did not check (the Claude key, read once at start-up): a neutral note, not a
     # problem. Extra to the CLI's JSON, which stays as it was.
-    out["notes"] = [
+    notes = [
         {"area": r.area, "code": r.code, "fix": []}
         for _, group in view.blocks
         for r in group
         if r.code == "hosted_key_unchecked"
     ]
+    if notes:  # absent otherwise, so the answer stays equal to the CLI's JSON
+        out["notes"] = notes
     return out
 
 

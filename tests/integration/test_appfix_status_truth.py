@@ -57,7 +57,7 @@ def test_an_unknown_claude_key_is_neutral_and_never_a_raw_code(rig: Rig) -> None
 
 
 def test_a_known_claude_key_adds_no_note(rig: Rig) -> None:  # noqa: F811
-    assert status(_hosted(rig.deps, True))["notes"] == []
+    assert "notes" not in status(_hosted(rig.deps, True))
 
 
 def test_no_stored_claude_key_is_still_a_problem(rig: Rig) -> None:  # noqa: F811
