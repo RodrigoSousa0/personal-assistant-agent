@@ -79,7 +79,7 @@ export const en = {
   phaseSaysProposed: "John noticed this. Track it, or mark it not needed",
   phaseSaysPrepared: "John has options ready",
   phaseSaysActed: "John did the next step, not checked yet",
-  phaseSaysVerified: "Done and checked",
+  phaseSaysVerified: "John's step is done and checked",
   // The worded stage beside a row's five dots (Today, Tasks), so the dots never need a legend.
   rowStageNoticed: "Noticed",
   rowStageRemembered: "Tracking",
