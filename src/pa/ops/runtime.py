@@ -880,7 +880,6 @@ if TYPE_CHECKING:
     from pa.appserver.chat import ChatDeps, InterfaceConnection
     from pa.appserver.confirm import ConfirmDeps
     from pa.appserver.devices import Devices
-    from pa.appserver.discovery import Announcer
     from pa.appserver.remote import RemoteControl
     from pa.appserver.server import LanListener
     from pa.appserver.setup import Jobs, SetupDeps
@@ -1820,6 +1819,7 @@ class Supervisor:
         from pa.agents.roles import ROLE_CARDS
         from pa.appserver.auth import LoginCodes, Sessions
         from pa.appserver.devices import Devices, MemorySecrets, devices_file
+        from pa.appserver.discovery import Announcer
         from pa.appserver.files import login_file, terminal_login_file
         from pa.appserver.remote import RemoteControl, remote_state_file
         from pa.appserver.server import LanListener, RemoteListener, create_app
