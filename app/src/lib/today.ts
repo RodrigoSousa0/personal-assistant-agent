@@ -1,3 +1,4 @@
+import { dueDayOffset } from "@/lib/format"
 import type {
   ConfirmationItem,
   Confirmations,
@@ -8,6 +9,7 @@ import type {
   Tasks,
   Today,
   TodayItem,
+  TodayKind,
 } from "@/api/types"
 import { isInstant } from "./dayTime"
 
@@ -118,19 +120,22 @@ const ORDER: GroupName[] = ["proposed", "overdue", "due_today", "later", "no_dat
  * else No date. Overdue and due today are the digest's own lists, never recomputed here, so the app
  * and the briefing cannot disagree.
  */
-export function groupTasks(tasks: Task[], today: Today | null): TaskGroup[] {
+export function groupTasks(tasks: Task[], today: Today | null, zone = "Europe/Brussels", now: Date = new Date()): TaskGroup[] {
   const overdue = new Set(section(today, "overdue").map((i) => i.task_id))
   const dueToday = new Set(section(today, "due_today").map((i) => i.task_id))
+  // The digest's lists win, so the app and the briefing agree. Only where the server says it cut a
+  // list ("and N more") is a task missing from it placed by its own due day, so a past-due task the
+  // cap dropped never shows under Later.
+  const cut = (kind: TodayKind) => (today?.sections.find((s) => s.kind === kind)?.more ?? 0) > 0
+  const byDay = (task: Task): GroupName => {
+    if (task.due === null) return "no_date"
+    const days = task.due_uncertain ? null : dueDayOffset(task, zone, now)
+    if (days !== null && days < 0 && cut("overdue")) return "overdue"
+    if (days === 0 && cut("due_today")) return "due_today"
+    return "later"
+  }
   const groupOf = (task: Task): GroupName =>
-    task.state === "proposed"
-      ? "proposed"
-      : overdue.has(task.id)
-        ? "overdue"
-        : dueToday.has(task.id)
-          ? "due_today"
-          : task.due !== null
-            ? "later"
-            : "no_date"
+    task.state === "proposed" ? "proposed" : overdue.has(task.id) ? "overdue" : dueToday.has(task.id) ? "due_today" : byDay(task)
   return ORDER.map((name) => ({
     name,
     tasks: tasks.filter((task) => groupOf(task) === name),

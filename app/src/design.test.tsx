@@ -36,7 +36,7 @@ describe("the task's story down the thread", () => {
     mockApi()
     renderApp("#/tasks/obl_trip01")
     const next = await screen.findByRole("region", { name: "Next step" })
-    expect(next).toHaveTextContent("Choose one of the three flights John found.")
+    expect(next).toHaveTextContent("Look at the three flights John found and book the one you like yourself.")
   })
 })
 

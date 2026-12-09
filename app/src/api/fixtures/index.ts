@@ -172,7 +172,7 @@ const tripDetail: TaskDetail = {
     due: "by 24 Dec",
     evidence_count: 2,
     first_seen: "2026-11-20T21:14:09Z",
-    next_step: "Choose one of the three flights John found.",
+    next_step: "Look at the three flights John found and book the one you like yourself.",
     waiting_on: [{ action: "Move a calendar event", state: "awaiting_approval" }],
     revision: 2,
     texts_dropped: true,
@@ -195,7 +195,7 @@ const tripDetail: TaskDetail = {
   reminders: [{ at: "2026-12-23T07:00:00Z", state: "pending" }],
   preparation: {
     at: "2026-11-21T08:03:00Z",
-    text: "Three flights found, nothing booked:\n1. Brussels to Lisbon, 23 Dec 18:40, direct, EUR 112\n2. Brussels to Lisbon, 23 Dec 07:15, direct, EUR 128\n3. Brussels to Lisbon, 22 Dec 21:05, one stop, EUR 96",
+    text: "Three flights found, nothing booked:\n1. Brussels to Lisbon, 22 Dec 21:05, one stop, EUR 96\n2. Brussels to Lisbon, 23 Dec 18:40, direct, EUR 112\n3. Brussels to Lisbon, 23 Dec 07:15, direct, EUR 128",
     // The typed options in the server's shape: cheapest first, no link (nothing is booked).
     options: [
       flight("2026-12-22T20:05:00Z", "2026-12-23T01:35:00Z", 9600, 1, "Synthetic Air", "Personal item only", false),

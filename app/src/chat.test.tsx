@@ -96,7 +96,7 @@ describe("chat on", () => {
     renderApp("#/chat")
     await waitFor(() => expect(box()).toBeEnabled())
     await send("When is my flight?")
-    expect(await screen.findByText("I found three flights for the Christmas trip; the cheapest leaves 23 December at 18:40. Nothing has been booked yet: pick one on the task.", {}, { timeout: 3000 })).toBeInTheDocument()
+    expect(await screen.findByText("I found three flights for the Christmas trip; the cheapest leaves 22 December at 21:05. Nothing has been booked: the three options are on the task.", {}, { timeout: 3000 })).toBeInTheDocument()
     const link = screen.getByRole("link", { name: "Christmas trip to Lisbon" })
     expect(link).toHaveAttribute("href", "#/tasks/obl_trip01")
     // Other citation kinds show their label as text, not as a link.
@@ -169,7 +169,7 @@ describe("polling", () => {
     expect(turnReads(calls)).toHaveLength(1)
     await flush(30_000)
     expect(most).toBe(1)
-    expect(screen.getByText("I found three flights for the Christmas trip; the cheapest leaves 23 December at 18:40. Nothing has been booked yet: pick one on the task.")).toBeInTheDocument()
+    expect(screen.getByText("I found three flights for the Christmas trip; the cheapest leaves 22 December at 21:05. Nothing has been booked: the three options are on the task.")).toBeInTheDocument()
     const done = turnReads(calls).length
     await flush(60_000)
     expect(turnReads(calls)).toHaveLength(done) // polling stopped at the final state

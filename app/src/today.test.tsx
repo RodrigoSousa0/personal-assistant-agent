@@ -115,6 +115,9 @@ describe("the day as a timeline", () => {
     expect(marks[1]).not.toHaveTextContent("+")
     // Every item is still said in words in the list below.
     expect(within(screen.getByRole("list", { name: "Today at a glance" })).getAllByRole("listitem")).toHaveLength(5)
+    // The list is the legend: each kind word carries the same shape as its mark on the track (AUDIT6).
+    const shape = (el: Element) => el.querySelector("span")?.className.split(" ").filter((c) => c.startsWith("rounded") || c.startsWith("bg-")).join(" ")
+    for (const kind of screen.getAllByTestId("glance-kind")) expect(shape(kind)).toBe(shape(marks[0] as Element))
   })
 
   test("on 25 Oct 2026 the day has 25 hours and 12:00 in Brussels sits at 13/25 of the track", async () => {

@@ -126,8 +126,7 @@ export function FocusCard(props: {
           {/* The same thread as the task's own page: how far John has followed it through. */}
           {task ? (
             <div className="mt-1 flex items-center gap-2">
-              <FollowThrough on={rowPhases(task)} />
-              <span className="hy-meta">{t(phaseKeys[rowPhases(task).lastIndexOf(true)] ?? "phaseNone")}</span>
+              <FollowThrough on={rowPhases(task)} proposed={task.state === "proposed"} />
             </div>
           ) : null}
         </div>
