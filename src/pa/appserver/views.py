@@ -35,6 +35,7 @@ from pa.cli.views import (
     build_status_view,
     build_tasks_view,
     build_why_view,
+    gather_app_telegram_info,
     gather_status_inputs,
     inbox_to_json,
     plain_fix,
@@ -127,6 +128,9 @@ class ViewDeps:
     minimal: Callable[[], bool]
     # prompt version of a model role -> the role's name (built where the role cards are known)
     roles: Mapping[str, str]
+    # Whether the Claude key loaded when the app was built (one keyring read then, never per
+    # poll); None where nobody looked, which the status screen shows as "not checked here".
+    hosted_key: bool | None = None
 
 
 def _text(value: str | None, limit: int, hidden: bool) -> str | None:
@@ -137,9 +141,20 @@ def _text(value: str | None, limit: int, hidden: bool) -> str | None:
 
 def _status_inputs(d: ViewDeps, now: datetime) -> StatusInputs:
     """The inputs of `john status`, without the two probes that leave the process (the local
-    model's `/api/ps` and the keyring)."""
+    model's `/api/ps` and the keyring): Telegram is read from its files, the Claude key from the
+    fact the app was built with."""
+    runtime = d.runtime()
     return gather_status_inputs(
-        d.settings, d.store, d.ctx, now, d.db_path, d.runtime(), ollama=None, telegram=None
+        d.settings,
+        d.store,
+        d.ctx,
+        now,
+        d.db_path,
+        runtime,
+        ollama=None,
+        telegram=gather_app_telegram_info(d.settings.data_dir, runtime.lines),
+        hosted_key=d.hosted_key,
+        hosted_key_checked=d.hosted_key is not None,
     )
 
 

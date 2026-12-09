@@ -16,7 +16,7 @@ import os
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -159,6 +159,28 @@ class AppSetup:
         rows = onboarding_status(
             self.settings, env_path=self.env_path, secrets=self.secrets, clock=self.clock
         )
+        # WhatsApp is a section asked for by name only, so the default answer omits it and the
+        # screen would offer "Link WhatsApp" for a linked account. Put it before the summary.
+        whatsapp = onboarding_status(
+            self.settings,
+            env_path=self.env_path,
+            secrets=self.secrets,
+            clock=self.clock,
+            sections={"whatsapp"},
+        )
+        rows = [*rows[:-1], *whatsapp, rows[-1]]
+        # A bot that polled a moment ago is set up, whatever a keyring read says here: the screen
+        # follows the same proof as the status screen.
+        from pa.cli.views import POLL_STALE_AFTER, gather_app_telegram_info
+
+        polled = gather_app_telegram_info(self.settings.data_dir, ()).last_poll_at
+        if polled is not None and self.clock.now() - polled <= POLL_STALE_AFTER:
+            rows = [
+                replace(r, done=True, detail="paired and polling", next_action=None)
+                if r.name == "telegram" and not r.done
+                else r
+                for r in rows
+            ]
         return [
             {
                 "name": r.name,

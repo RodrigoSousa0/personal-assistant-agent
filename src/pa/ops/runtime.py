@@ -183,14 +183,14 @@ from pa.memory.owner_profile import OwnerProfile
 from pa.obligations.staleness import expire_unanswered, tidy_stale_on_arrival
 from pa.ops.ask_compose import ChatParts, answer_chat
 from pa.ops.backup import backup_before_upgrade, create_backup, instance_lock, list_backups
-from pa.ops.config import Settings
+from pa.ops.config import ModelProvider, Settings
 from pa.ops.deletion_manifest import (
     MANIFEST_FILE_NAME,
     ReapplyResult,
     open_deletion_manifest,
     synchronise_on_open,
 )
-from pa.ops.doctor import Status, check_admission
+from pa.ops.doctor import Status, check_admission, stored_hosted_key
 from pa.ops.honing_run import HoningState, run_curator, run_honing
 from pa.ops.install import owner_command
 from pa.ops.logging import log_activity
@@ -1829,16 +1829,7 @@ class Supervisor:
         s = self._settings
         chat = self.chat_deps()
         confirm = self.confirm_deps(chat)
-        deps = ViewDeps(
-            store=self.store,
-            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
-            clock=self._clock,
-            settings=s,
-            db_path=self._db_path,
-            runtime=lambda: read_run_view(self._db_path),
-            minimal=self._app_minimal,
-            roles={card.prompt_version: card.role.value for card in ROLE_CARDS.values()},
-        )
+        hosted_key: bool | None = None
         # Paired phones (AD-39): their keys in the same secret store as every other secret, in
         # memory in fixture mode. No store (a platform without the Credential Manager): the app
         # runs and no phone can pair.
@@ -1850,6 +1841,19 @@ class Supervisor:
                 secrets = open_windows_secret_store()
             except PaError:
                 secrets = None
+        if s.model_provider is ModelProvider.ANTHROPIC:
+            hosted_key = stored_hosted_key(secrets)  # once, here: the idle poll never reads it
+        deps = ViewDeps(
+            store=self.store,
+            ctx=issue_trusted_context(self._owner, TrustedChannel.CLI, s.mode),
+            clock=self._clock,
+            settings=s,
+            db_path=self._db_path,
+            runtime=lambda: read_run_view(self._db_path),
+            minimal=self._app_minimal,
+            roles={card.prompt_version: card.role.value for card in ROLE_CARDS.values()},
+            hosted_key=hosted_key,
+        )
         devices = None
         lan = None
         if secrets is not None:
