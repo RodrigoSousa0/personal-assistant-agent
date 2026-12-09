@@ -79,6 +79,19 @@ def test_a_source_the_supervisor_could_not_build_is_an_attention_row() -> None:
     assert other.fix and other.fix[0].startswith("`john ")
 
 
+def test_two_demo_chats_the_supervisor_could_not_build_are_numbered_apart() -> None:
+    """Two chat sources read `Demo chat 1` and `Demo chat 2` in Runtime, as in Sources, so the
+    owner can tell which one a row means (fresh-install finding: two rows read `Demo chat`)."""
+    lines = (
+        "sync:chat_fixture:1: not ready: no adapter for chat_fixture yet (consent, chats, bridge)",
+        "sync:chat_fixture:2: not ready: no adapter for chat_fixture yet (consent, chats, bridge)",
+        "sync:gmail:3: not ready: no adapter for gmail yet (consent, chats, bridge)",
+    )
+    labels = [r.label for r in problems_of(with_lines(*lines)) if r.area == "runtime"]
+    assert "Demo chat 1" in labels and "Demo chat 2" in labels and "Gmail" in labels
+    assert "Demo chat" not in labels
+
+
 def test_a_credential_that_is_another_account_is_a_not_ready_row() -> None:
     line = "sync:gmail:1: not ready: the stored credential is not this connection's account"
     (row,) = [r for r in problems_of(with_lines(line)) if r.label == "Gmail"]

@@ -89,6 +89,9 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
   const { me } = useApp()
   const phone = useLayout() === "phone"
   if (turn.state === "queued") {
+    // With the model down nothing is being written: the note under the activity line says why,
+    // so the writing animation would contradict it.
+    const modelDown = !earlierAhead && turn.activity?.stage === "waiting" && me.data?.model === "unavailable"
     return (
       <div className={phone ? k.answer : "jc-answer"} data-testid="turn-queued">
         <span className={phone ? k.mark : "hy-msg__mark grid place-items-center"} aria-hidden="true">
@@ -98,13 +101,15 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
           {/* BigBrainUI's AI text loading (KokonutUI, unchanged): one phrase with a letter wave, since
               the activity line under it already says what John is doing. Its own <output> is the
               one live region: this wrapper names the state but is not live, so it is read once. */}
-          <span role="status" aria-label={t("typing")} aria-live="off" className="flex min-h-7 items-center">
-            <AITextLoading
-              texts={[t("typing")]}
-              label={t("typing")}
-              className={phone ? "justify-start text-[16px] font-normal text-kit-muted-fg dark:text-kit-muted-fg" : "justify-start text-[15px] font-normal text-ink-muted dark:text-ink-muted"}
-            />
-          </span>
+          {modelDown ? null : (
+            <span role="status" aria-label={t("typing")} aria-live="off" className="flex min-h-7 items-center">
+              <AITextLoading
+                texts={[t("typing")]}
+                label={t("typing")}
+                className={phone ? "justify-start text-[16px] font-normal text-kit-muted-fg dark:text-kit-muted-fg" : "justify-start text-[15px] font-normal text-ink-muted dark:text-ink-muted"}
+              />
+            </span>
+          )}
           {turn.activity ? (
             <p className={phone ? k.meta : "hy-meta hy-num"} data-testid="activity">
               {/* What John is doing, in words; steps and seconds are under Details once it answers. */}

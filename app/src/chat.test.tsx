@@ -479,6 +479,8 @@ describe("a question waiting for the model", () => {
     expect(await screen.findByText("John's model is not reachable. Start Ollama, then try again.")).toBeInTheDocument()
     expect(screen.queryByText("Waiting for an earlier question")).toBeNull()
     expect(screen.getByTestId("activity")).toHaveTextContent("Getting ready to answer")
+    // Nothing is being written while the model is down, so the writing animation is not shown.
+    expect(screen.queryByRole("status", { name: "John is writing" })).toBeNull()
   })
 
   test("the header says so too while the supervisor still runs", async () => {
@@ -504,5 +506,6 @@ describe("a question waiting for the model", () => {
     renderApp("#/chat")
     await screen.findByText("Getting ready to answer")
     expect(screen.queryByTestId("model-state")).toBeNull()
+    expect(screen.getByRole("status", { name: "John is writing" })).toBeInTheDocument()
   })
 })

@@ -111,3 +111,14 @@ def test_the_overview_gives_web_search_turned_off_its_own_reason_and_no_setup_st
     assert next(s for s in off.skills if s.name == "web-search").note == "web_off"
     no_key = _overview("no_key")
     assert next(s for s in no_key.skills if s.name == "web-search").note == "no_key"
+
+
+def test_web_search_without_a_key_is_an_optional_step_not_a_fault() -> None:
+    """No key is the owner's choice (declined in onboarding), as `john status` already draws it;
+    an unreachable keyring is still a fault."""
+    from pa.ops.tools_catalog import Mark
+
+    no_key = next(s for s in _overview("no_key").sources if s.key == "web_search")
+    assert no_key.mark is Mark.NONE and no_key.fix == "john onboard web"
+    no_keyring = next(s for s in _overview("no_keyring").sources if s.key == "web_search")
+    assert no_keyring.mark is Mark.FAIL

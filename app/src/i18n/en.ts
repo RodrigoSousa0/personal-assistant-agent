@@ -518,7 +518,7 @@ export const en = {
   keepsSolid: "Your simpler look setting",
   keepsPlace: "The screen you were last on",
   browserNothing: "It keeps nothing John knows: no tasks, notes or messages.",
-  browserForget: "To erase the conversation, send this to John in Telegram:",
+  browserForget: "To erase the conversation, send this to John in Chat or Telegram:",
   signOutClear: "Sign out and clear this device",
   shortcutHint: "Search anywhere with {keys}.",
   originUnknown: "Unknown source",

@@ -157,6 +157,8 @@ describe("More", () => {
     expect(screen.getByText("Your theme")).toBeInTheDocument()
     expect(screen.getByText("It keeps nothing John knows: no tasks, notes or messages.")).toBeInTheDocument()
     expect(screen.getByText("/forget chat")).toBeInTheDocument()
+    // Not Telegram only: the app's own Chat takes the command, so a demo without a bot can too.
+    expect(screen.getByText(/send this to John in Chat or Telegram/)).toBeInTheDocument()
   })
 
   test("there is no reminder lead-time control and no bell", async () => {

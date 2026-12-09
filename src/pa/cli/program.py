@@ -1904,6 +1904,11 @@ def _pairing(
     )
     now = clock.now()
     if args.pairing_command == "list":
+        if not args.json and not _telegram_token_stored(env):
+            # Without a bot nobody can send a pairing request, running or not: say the real cause.
+            ui.note(Marker.ATTENTION, "Telegram is not set up, so no pairing request can arrive.")
+            ui.fix(ui.fix_copy("`john onboard telegram` sets it up."), indent=2)
+            return 1
         if args.replace:
             TelegramFiles(settings.data_dir).open_replace_window(now)
         _collect_requests(env, settings, ui, db, bool(args.replace), quiet=bool(args.json))
@@ -1937,6 +1942,16 @@ def _pairing(
         read=read,
         tty=_stdin_tty(seams),
     )
+
+
+def _telegram_token_stored(env: TelegramEnvironment) -> bool:
+    """Whether a bot token of the right shape is in the keyring; an unreadable store counts as
+    stored, so the caller's own error path names that problem instead."""
+    try:
+        token = env.secret_store().get(TOKEN_KEY)
+    except PaError:
+        return True
+    return bool(token) and TOKEN_SHAPE.fullmatch(token) is not None
 
 
 def _collect_requests(

@@ -753,6 +753,15 @@ def test_pairing_list_json_is_masked(paired: Paired) -> None:
     assert str(STRANGER) not in out and document["requests"][0]["telegram"].endswith("333")
 
 
+def test_pairing_list_without_a_bot_token_says_telegram_is_not_set_up(paired: Paired) -> None:
+    """With no bot nobody can send a request, so the list names that cause and the onboarding
+    step, and never claims a running-but-unpaired assistant (fresh-install finding)."""
+    paired.secrets.delete(TOKEN_KEY)
+    code, out = paired.run("pairing", "list")
+    assert code == 1 and "Telegram is not set up" in out and "john onboard telegram" in out
+    assert "running but not paired" not in out and not paired.fake.sent
+
+
 _ = (Callable,)  # kept for type checkers that cannot see the use in signatures above
 
 

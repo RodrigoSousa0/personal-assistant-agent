@@ -243,7 +243,11 @@ def _web_entries(i: CatalogInputs) -> list[SourceEntry]:
     state = i.web_search
     if state == "on":
         search = SourceEntry("web_search", "web", "", Mark.OK, "search_on")
-    elif state in {"no_key", "no_keyring"}:
+    elif state == "no_key":
+        # Optional, like an account that is not connected: no key is a choice, not a fault, and
+        # `john status` already draws it as an optional step.
+        search = SourceEntry("web_search", "web", "", Mark.NONE, "search_no_key", fix=fix)
+    elif state == "no_keyring":
         search = SourceEntry("web_search", "web", "", Mark.FAIL, "search_no_key", fix=fix)
     else:
         search = SourceEntry("web_search", "web", "", Mark.OFF, "search_off")
