@@ -1117,5 +1117,8 @@ async def test_the_options_outlive_a_new_message_after_the_notice(tmp_path: Path
             return len(stored_offers(store, worker_ctx(), current) or ())
 
     assert options() == 3
-    flight.add_task(message="m2")  # an unrelated new message: the owner's context moves
+    # An unrelated new message: the owner's context moves. (A second trip made in chat would
+    # write the owner's one destination slot again, a correction of the fact these options were
+    # built from, and migration 048 retires them; that is not this case.)
+    flight.add_task(message="m2", title="Water the plants", destination=None)
     assert options() == 3
