@@ -47,6 +47,7 @@ from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import EntityId, ObligationId
 from pa.core.models import (
     EntityReference,
+    EvidenceRef,
     FactQueryResult,
     FlightOption,
     Money,
@@ -399,10 +400,33 @@ def tasks(d: ViewDeps) -> dict[str, object]:
     return {"schema": 1, "tasks": entries, "counts": counts}
 
 
+def distinct_spans(refs: Sequence[EvidenceRef]) -> list[EvidenceRef]:
+    """Each cited span once, in order: a span inside another citation of the same message
+    revision (or the same span again) adds no words, so the page would show them twice."""
+
+    def inside(a: EvidenceRef, b: EvidenceRef) -> bool:
+        return (
+            a.source_event_id == b.source_event_id
+            and a.revision == b.revision
+            and b.span_start <= a.span_start
+            and a.span_end <= b.span_end
+        )
+
+    def covered(i: int) -> bool:
+        # By a wider span, or by the same span cited earlier.
+        return any(
+            inside(refs[i], other) and (not inside(other, refs[i]) or j < i)
+            for j, other in enumerate(refs)
+            if j != i
+        )
+
+    return [ref for i, ref in enumerate(refs) if not covered(i)]
+
+
 def _evidence(d: ViewDeps, obligation: Obligation, hidden: bool) -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
     with d.store.db.reader() as conn:
-        for ref in obligation.evidence:
+        for ref in distinct_spans(obligation.evidence):
             try:
                 event, _ = validate_evidence(conn, d.ctx, ref, publishing=False)
             except PaError:  # an unreadable citation is left out, never guessed
