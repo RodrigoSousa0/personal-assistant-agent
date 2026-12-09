@@ -46,7 +46,7 @@ retrospective or a review finding that could recur. Keep each entry to one rule 
 - **`nvidia-smi` on Windows needs the inherited environment.** With a minimal environment, NVML
   reports "Unknown Error". Resolve the binary from a trusted absolute path.
 - **The GPU belongs to Rodrigo.**
-  - Only the orchestrator runs `-m local_model` or `pa probe`, and only when Rodrigo allows it.
+  - Only the orchestrator runs `-m local_model` or `john probe`, and only when Rodrigo allows it.
   - When he asks, stop at once: stop the task and run `ollama stop pa-qwen3.5-4b:8k`.
 
 ## Plan and traceability

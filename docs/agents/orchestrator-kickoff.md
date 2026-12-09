@@ -45,7 +45,7 @@ condition below, then report.
      provenance. Run `uv run python scripts/verify_plan_snapshot.py`. BigBrain access is
      optional; when available, consult only these listed source documents read-only and
      report any source drift before implementation.
-3. Run `uv sync --locked`, `uv run pa doctor --load`, the four checks from `AGENTS.md` and
+3. Run `uv sync --locked`, `uv run john doctor --load`, the four checks from `AGENTS.md` and
    `uv run pytest -m local_model`. Fix the foundation before anything else if one fails.
 4. Summarise for yourself: current gate status, the next three slices, and which shared contracts
    they need. Do not re-create files that exist; extend them.
@@ -80,7 +80,7 @@ step by step.
    yourself, with tests. Implementers that need a contract change stop and report; you decide.
 3. **Parallelism**: at most two implementers at once, on disjoint paths, consuming frozen
    contracts, each in its own worktree. Never two agents on one checkout or database. GPU work
-   (`-m local_model`, `pa probe`, model evaluation) runs only in your session, one at a time.
+   (`-m local_model`, `john probe`, model evaluation) runs only in your session, one at a time.
 4. **Cycle** (skill `slice-cycle`): brief → `test-architect` where it applies →
    `slice-implementer` → three `slice-reviewer` layers (+ `security-reviewer`) → you read the diff yourself → fix or
    send back → merge into `main` (`git merge --no-ff slice/...`) → on the integrated commit run the
