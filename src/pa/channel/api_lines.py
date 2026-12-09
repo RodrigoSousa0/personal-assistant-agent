@@ -199,6 +199,13 @@ def line_kind(text: str, owner_id: OwnerId, clock: Clock) -> LineKind:
     return describe_line(text, owner_id, clock).kind
 
 
+# The bare lines the app sends on purpose: More → Sources asks `/pause` or `/resume` for the
+# `/pause <id> · <name>` lines it offers as choices (AD-40 rule 1). They pass to the command
+# service, which answers with Telegram's usage text and that list; every other line that lacks its
+# argument is refused with its fixed sentence.
+APP_BARE_LINES = frozenset({"/pause", "/resume"})
+
+
 def describe_line(text: str, owner_id: OwnerId, clock: Clock) -> LineVerdict:
     """Read `text` through the router's grammar. Plain words are a `QUESTION`, the exact approval
     line is `APPROVE`, and everything else (every other command, unknown or malformed `/` text,
@@ -210,6 +217,8 @@ def describe_line(text: str, owner_id: OwnerId, clock: Clock) -> LineVerdict:
         control_chat_id=_CHAT,
         control_connection_id=_CONNECTION,
     )
+    if text.strip() in APP_BARE_LINES:
+        return LineVerdict(LineKind.COMMAND)  # the command service answers with its choices
     router = OwnerRouter(config, InMemorySeenMessages(), clock)
     try:
         message = InboundMessage(
@@ -262,6 +271,7 @@ def lan_may_run(text: str, owner_id: OwnerId, clock: Clock) -> bool:
 
 
 __all__ = [
+    "APP_BARE_LINES",
     "HIDDEN",
     "LineKind",
     "LineVerdict",

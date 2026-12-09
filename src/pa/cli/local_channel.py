@@ -30,6 +30,7 @@ from typing import Protocol, cast, runtime_checkable
 
 from pa.action_workflows.commands_service import WorkflowCommands
 from pa.actions.approvals import ApprovalService, ReissuedApproval
+from pa.channel.api_lines import APP_BARE_LINES
 from pa.channel.bare_commands import bare_command_reply
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler, OwnerCommandServices
 from pa.channel.conversation_text import no_conversation
@@ -287,7 +288,7 @@ class LocalOwnerChannel:
             return self._refused(exc, text, now, api=gate is not None)
 
     def _refused(self, exc: PaError, text: str, now: datetime, *, api: bool) -> LocalResult:
-        if api:
+        if api and text.strip() not in APP_BARE_LINES:
             return LocalResult(refusal_for(exc), exc.category.value, replayed=self._probe.replayed)
         if exc.category is ErrorCategory.INVALID_INPUT:
             # A command typed without its argument: the same guidance Telegram sends when the

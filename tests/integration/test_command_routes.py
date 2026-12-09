@@ -1406,3 +1406,17 @@ def test_c17_the_held_kinds_and_the_card_labels_name_the_same_commands() -> None
         assert command_parts(kind.value, "arg", language="pt")[0].text != parts[0].text
     with pytest.raises(PaError):
         command_parts("nope", "")
+
+
+def test_the_app_bare_pause_and_resume_list_the_connections_they_can_act_on(rig: CRig) -> None:
+    # More → Sources sends the bare `/pause` and offers the `/pause <id> · <name>` lines it gets
+    # back as buttons; a refusal there left the app saying no source was running.
+    connect_gmail(rig)
+    client = rig.client()
+
+    pause = post(client, "/pause").json()
+    resume = post(client, "/resume").json()
+
+    assert pause["kind"] == "command" and pause["category"] is None, pause
+    assert "/pause conn_gmail_1 · Gmail" in pause["reply"].splitlines()
+    assert resume["category"] is None and "No connection is paused" in resume["reply"]
