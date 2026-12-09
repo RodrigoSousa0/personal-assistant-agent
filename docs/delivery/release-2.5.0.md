@@ -105,8 +105,8 @@ over Wi-Fi.
   longer voiced there.
 - **Sign-in notice.** It is not retried after `known_not_sent`, by design.
 - **Left for after delivery.** Four audit fix branches (storage, pipeline, install CLI, QR
-  decoding) were stopped unmerged to keep the release stable; flight options can still vanish when
-  a new message changes the context (fixed on the unmerged storage branch).
+  decoding) were stopped unmerged to keep the release stable; flight options could still vanish when
+  a new message changed the context (fixed later on `main` by migration 047, AUDIT6 U1).
 - **Tasks list.** A task with flight options but no preparation row shows "not prepared" in the
   list while its page shows the options.
 - **Probe launch.** The probe launch of the browser is not sandboxed. It is a developer tool and

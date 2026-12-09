@@ -121,6 +121,45 @@ budget, unreachable, rate) with no fallback to the other provider; the app serve
 generic `failed` with no traceback; Telegram refusals never echo an exception; the g2 replay shows
 no dispatch before approval and a replayed approval refused.
 
+## User testing against the real app (9 December, second pass)
+
+The real app server (`scripts/seed_world.py`, a synthetic world, no model) was driven in a headless
+browser along the demo path at 1280x800, 1024x768 and a 390 px phone, by this session and by a
+second, fresh-eyes tester. The seed world now wires the command runner, so the task buttons run
+for real there. Found and fixed, each with a test:
+
+| # | Found | Fix |
+|---|---|---|
+| U1 | **The flagship's flight options vanished at the next new message.** Any new source event or task update moved the owner's context epoch, and the epoch wiped every completed specialist run, so after the Telegram notice the task page and the chat's `offers` tool showed no options (measured: 3 options, then 0 after one unrelated message). This was the 2.5.0 known limit. | Migration 047: the epoch sets aside only a claim in flight; one trigger per erasure event (erased or dropped message, deleted message, retraction, redaction, erased fact, removed note, site or MCP server, source revoked, forgotten or re-generated) still wipes finished output, registered in the forget preview's reach map. Pausing a source keeps it. End-to-end test in `test_flight_preparation.py`. |
+| U2 | A task with options but no preparation text read "Tracking" in the list while its page showed options. | The list counts stored options as prepared. |
+| U3 | **Sources: Pause reading did nothing.** The app sends a bare `/pause` to get the choices; the chat route refused it ("I did not understand that") and the app then said "No source is running" while WhatsApp was working. | The bare `/pause` and `/resume` reach the command service, which lists the sources. Checked in the browser: pause, the list shows Paused, resume. |
+| U4 | Check that Gmail works: the answer appeared below the sender form, out of view, so the press looked dead (same for every tool section). | A new answer scrolls itself into view. |
+| U5 | Track this, Not needed, Done and Later showed Telegram's line: "🗑️ Dismissed — it will not be tracked #a8a869", "⏰ Snoozed until 2026-12-10 09:00 #30eb9a". | The app says it in words ("John is tracking this now.", "Snoozed until tomorrow morning."); a refusal still shows the router's sentence. |
+| U6 | The task history showed codes: "owner accepted", "owner waiting", "owner completed"; reminders read "Reminder: Done". | Every reason the backend writes has words ("You chose to track it"); a sent reminder reads "Sent". |
+| U7 | "Acted: Not proven yet" above a "Tell you · Done and checked" entry. | A confirmed action and its checked receipt date their own stations. |
+| U8 | A finished task still said "John is keeping track of this"; a suggested one too. | The caption follows the state: "This is done", "Marked as not needed…", "John noticed this. Track it, or mark it not needed". |
+| U9 | Tasks had a "Later" group and a "Later" button on every row. | The group is "Coming up". |
+| U10 | Memory filed the Christmas plan under "Earlier" (it was *noted* earlier); "Show 1 earlier plans". | "Noted in the last 30 days" / "Noted earlier"; "Show 1 plan noted earlier". |
+| U11 | An app test built its dates from the real clock under the suite's fixed clock: from 9 December the 30-day line moved and the test failed (CI would have gone red). | The data is built inside each test. |
+
+Checked and fine: approving with a one-use code (Get a code, type it, Yes: "Approved; it goes out
+on the next pass", the count drops); Today's suggestion rows, Show more, the glance legend; Tasks
+filters and search; Memory search and the person's role; Ctrl+K; theme; sidebar; keyboard focus;
+no horizontal overflow at 1024 px or on the phone; no page errors.
+
+Not changed, and why:
+- **Approval cards print dates as `2026-12-13 16:00 until 2026-12-13 17:00`.** The card's parts are
+  rendered by the backend for Telegram and the app alike, language-neutral on purpose (AD-30): what
+  the owner approves must read the same everywhere. Say so if asked.
+- **Advanced tool answers still show Telegram's command hints** ("Add one with /sites add <url>",
+  "/workflows off|on|…"). Advanced is not on the demo path.
+- **The same short quote can appear twice in a task's evidence** ("Natal" from two messages).
+- **The preparation's text (not the options) still goes when the context moves**: the page then
+  shows the options alone. Seen in the seed world as "John has not prepared a next step yet" on a
+  task whose seeded preparation has no flight run.
+- Setup pages and "Last active" read wrong **only in the seed world**, which does not wire the
+  setup routes or the runtime; `john run` does. Check them once on the demo machine.
+
 ## Telegram texts
 
 Every text the owner sees in Telegram during the demo, rendered from the real code paths, is in
@@ -147,12 +186,15 @@ messages, the new-task notice (with its buttons) and then the prepared notice wi
 6. **Tidy what is on the projector:** Not needed on newsletter and policy-update suggestions, and
    `john sources exclude-sender <address>` for their senders (see S9); `/forget` with its dry run
    in Memory.
-7. **Leho:** if Setup > Sites says "The page changed", do not show it live. Save the Leho start
+7. **During the flagship, keep other sources quiet if you can.** Since migration 047 a new message
+   no longer wipes the flight options, but the preparation's text still goes with it; "Pause
+   reading" on Gmail in More > Sources now works and keeps the options.
+8. **Leho:** if Setup > Sites says "The page changed", do not show it live. Save the Leho start
    page (Ctrl+S, "Webpage, complete") after the demo, so the reader can be written from it (S11).
-8. **Warm the model:** `john doctor --load` just before, or `OLLAMA_KEEP_ALIVE=-1`. On Claude,
+9. **Warm the model:** `john doctor --load` just before, or `OLLAMA_KEEP_ALIVE=-1`. On Claude,
    check the credit and the stored key first.
-9. **Mind the question cap** (20 an hour, `PA_ASK_RATE_PER_HOUR`); rehearsal turns count.
-10. **Fallback:** keep `http://localhost:5173/?fixtures=all` (or the `npm run build:demo` file)
+10. **Mind the question cap** (20 an hour, `PA_ASK_RATE_PER_HOUR`); rehearsal turns count.
+11. **Fallback:** keep `http://localhost:5173/?fixtures=all` (or the `npm run build:demo` file)
     open in a tab; the Christmas task there shows the same flight screen.
 
 ## Summary
@@ -161,6 +203,9 @@ Fixed in this session and merged on `main`: MEMUI and APPFIX finished and merged
 frontend findings and twelve system risks addressed (tables above), each with tests; the
 Telegram texts reviewed and three fixed; `john --help` shortened by the cleanup (developer
 verbs hidden, `docs/superpowers` and old explainers moved under `docs/delivery/archive/`).
+
+The second pass (user testing against the real app server) fixed eleven more (U1–U11), the most
+important being U1: the flagship's flight options no longer vanish when another message arrives.
 
 Remains, by decision or for lack of the owner's data: the Gmail automated-mail flag (S9, needs a
 core type, a migration and a GPU-measured prompt); duplicate suggestions of one deadline (S10,
