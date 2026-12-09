@@ -130,7 +130,9 @@ for real there. Found and fixed, each with a test:
 
 | # | Found | Fix |
 |---|---|---|
-| U1 | **The flagship's flight options vanished at the next new message.** Any new source event or task update moved the owner's context epoch, and the epoch wiped every completed specialist run, so after the Telegram notice the task page and the chat's `offers` tool showed no options (measured: 3 options, then 0 after one unrelated message). This was the 2.5.0 known limit. | Migration 047: the epoch sets aside only a claim in flight; one trigger per erasure event (erased or dropped message, deleted message, retraction, redaction, erased fact, removed note, site or MCP server, source revoked, forgotten or re-generated) still wipes finished output, registered in the forget preview's reach map. Pausing a source keeps it. End-to-end test in `test_flight_preparation.py`. |
+| U1 | **The flagship's flight options vanished at the next new message.** Any new source event or task update moved the owner's context epoch, and the epoch wiped every completed specialist run, so after the Telegram notice the task page and the chat's `offers` tool showed no options (measured: 3 options, then 0 after one unrelated message). (The
+chat's `offers` tool covers tasks the owner made in chat; a task from a source shows its options
+on the task page and in Telegram.) This was the 2.5.0 known limit. | Migration 047: the epoch sets aside only a claim in flight; one trigger per erasure event (erased or dropped message, deleted message, retraction, redaction, erased fact, removed note, site or MCP server, source revoked, forgotten or re-generated) still wipes finished output, registered in the forget preview's reach map. Pausing a source keeps it. End-to-end test in `test_flight_preparation.py`. |
 | U2 | A task with options but no preparation text read "Tracking" in the list while its page showed options. | The list counts stored options as prepared. |
 | U3 | **Sources: Pause reading did nothing.** The app sends a bare `/pause` to get the choices; the chat route refused it ("I did not understand that") and the app then said "No source is running" while WhatsApp was working. | The bare `/pause` and `/resume` reach the command service, which lists the sources. Checked in the browser: pause, the list shows Paused, resume. |
 | U4 | Check that Gmail works: the answer appeared below the sender form, out of view, so the press looked dead (same for every tool section). | A new answer scrolls itself into view. |
@@ -147,6 +149,7 @@ for real there. Found and fixed, each with a test:
 | U14 | An undated task's page said "no date" (the terminal's words, lower case) while the list said "Date not fixed yet". | The page sends no due text for an undated task and the app says "No date yet". |
 | U15 | Event rows read "at Tue 22 Dec" for a day with no time. | "on Tue 22 Dec"; a timed event keeps "at 14:00". |
 | U16 | Memory > About you showed a bare "en": a saved language preference is stored as its code. | The view marks a language note (one bit; the note's key is not validated text) and the app shows "Language: English". |
+| U18 | **048's fact rule was too wide** (flagship audit, measured): any new revision of a pinned fact retired the run, and some slots are one per owner (a task kind's date, the destination), so an unrelated dated WhatsApp task re-asserting a slot, even with the same value, emptied the flight screen for good (an unchanged task revision is not prepared again). | Migration 049: only an owner correction that changes the value retires the runs built on the old one (the D5 acceptance still passes). |
 | U17 | **CI on `e27db553` failed (Windows integration):** with 047, cancelling a task or correcting a fact no longer retired the finished preparation built on it (`test_cancellation_invalidates_published_result_and_reminder`, the D5 demo's `correction_purges_output`). | Migration 048: a new task revision retires the runs of the revision it replaces (by request key or by the preparation published from the run); a new revision of a fact retires the runs that pinned the fact it replaces. An unrelated new message still keeps the options. |
 
 Checked and fine: approving with a one-use code (Get a code, type it, Yes: "Approved; it goes out
@@ -229,6 +232,12 @@ messages, the new-task notice (with its buttons) and then the prepared notice wi
    afterwards. Do all tidying (Not needed, `exclude-sender`, `/forget`, excluding a chat) **before**
    the flagship message, never after the options are on screen: removing stored mail or chat text
    is an erasure too.
+   **Show the flagship's options on the task page or in Telegram, not by asking chat:** the chat's
+   `offers` tool reads options only for tasks the owner made in chat, and the Christmas task came
+   from WhatsApp, so chat refuses. Use **either** "Sim!" **or** `/accept`, not both, and do not tap
+   the first notice's buttons after replying (they belong to the task's first revision). Ask the
+   second phone not to write again in that chat after "Sim!": a follow-up adds evidence, which is
+   a new revision, and John prepares again and sends a second notice.
 9. **No old hidden `john run`.** Before `git pull`, check `john status` says John is not running;
    a run the desktop app started stays hidden and holds the lock (end that `python` process in
    Task Manager). The app's Status page does not check Ollama; show `john status` in the terminal
@@ -250,9 +259,12 @@ verbs hidden, `docs/superpowers` and old explainers moved under `docs/delivery/a
 
 The second pass (user testing against the real app server) fixed eleven more (U1–U11), the most
 important being U1: the flagship's flight options no longer vanish when another message arrives.
-A third pass fixed six more (U12–U17): the flagship's header no longer claims "Done and checked"
-for an open task, and migration 048 restores what CI caught, a cancel or a correction retiring
-the output built on the old state. The harness cleanup above removed six dead names and
+A third pass fixed seven more (U12–U18): the flagship's header no longer claims "Done and checked"
+for an open task, migration 048 restores what CI caught (a cancel or a correction retires the
+output built on the old state) and 049 narrows its fact rule to an owner correction that changes
+a value, so an unrelated message cannot empty the flight screen. A routine text drop still can,
+by design (checklist item 8). Seen once and not reproduced: `test_hosted_waits.py[rate_pause]`
+failed in one local full integration run and passed 16/16 alone (timing; untouched here). The harness cleanup above removed six dead names and
 pinned two command tables together.
 
 Remains, by decision or for lack of the owner's data: the Gmail automated-mail flag (S9, needs a

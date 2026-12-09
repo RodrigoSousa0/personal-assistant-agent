@@ -5,8 +5,8 @@ longer loses a task's flight options. But a change to the task itself (a correct
 used to retire its output through that same epoch: without it the old revision's model text
 outlived a cancelled task. A run's request key names its task revision (`prep-<id>-r<rev>-a<n>`,
 `pa.agents.handoff.request_key`), and only the current revision's run is ever read, so a new
-revision retires the older ones of that task alone. A correction of a fact (a new revision of
-its slot) retires the runs that pinned the fact it replaces; a brand-new fact keeps them.
+revision retires the older ones of that task alone. (048's fact trigger was narrowed by 049,
+which tests it.)
 """
 
 from __future__ import annotations
@@ -74,26 +74,4 @@ def test_a_new_revision_retires_that_tasks_older_runs_only(tmp_path: Path) -> No
             (OWNER, task),
         )
         assert _run(c, current) == ("completed", "{}")
-    world.store.close()
-
-
-def test_a_fact_correction_retires_the_runs_that_pinned_the_old_fact_only(tmp_path: Path) -> None:
-    world = build_world(tmp_path / "w.db")
-    with world.store.writer.transaction() as c:
-        pinned = '{"preparation":{"request":{"fact_pins":[{"fact_id":"fact_a","revision":1}]}}}'
-        for key, output in (("prep-pinned", pinned), ("prep-other", '{"fact_id":"fact_zz"}')):
-            c.execute(
-                "INSERT INTO specialist_runs VALUES (?, ?, 'h', 'ep_fw', 0, 'completed', ?)",
-                (OWNER, key, output),
-            )
-        correct = (
-            "INSERT INTO fact_changes SELECT ?, owner_id, subject_id, predicate,"
-            " (SELECT max(f.revision) + 1 FROM fact_changes f WHERE f.owner_id = c.owner_id"
-            " AND f.subject_id = c.subject_id AND f.predicate = c.predicate), ?,"
-            " payload_hash, operation, observed_at, recorded_at, payload_json, 0, contract_version"
-            " FROM fact_changes c WHERE owner_id = ? AND fact_id = ?"
-        )
-        c.execute(correct, ("fact_a2", "mk_correct_a", OWNER, "fact_a"))
-        assert _run(c, "prep-pinned") == ("invalidated", None)
-        assert _run(c, "prep-other")[0] == "completed"
     world.store.close()
