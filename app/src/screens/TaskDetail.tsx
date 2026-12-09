@@ -20,6 +20,9 @@ import { PhoneTaskBody } from "@/phone/TaskDetail"
 export const reasonKeys: Record<string, Key> = {
   created: "reasonCreated",
   linked: "reasonLinked",
+  owner_created: "reasonOwnerCreated",
+  expired_unanswered: "reasonExpiredUnanswered",
+  stale_on_arrival: "reasonStaleOnArrival",
   owner_done: "reasonOwnerDone",
   owner_completed: "reasonOwnerDone",
   owner_accepted: "reasonOwnerAccepted",
