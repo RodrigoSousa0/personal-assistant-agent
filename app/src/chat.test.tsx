@@ -492,6 +492,14 @@ describe("a question waiting for the model", () => {
     expect(screen.queryByRole("status", { name: "John is writing" })).toBeNull()
   })
 
+  test("a second question nobody has picked up yet still says an earlier one is ahead", async () => {
+    const fresh = (id: string, at: string): Turn => ({ ...waiting(id, at), activity: null })
+    mockApi({ ...CHAT, ...page([fresh("turn_301", "2026-11-24T07:20:00Z"), fresh("turn_302", "2026-11-24T07:21:00Z")]), "/me": ok({ ...me, features: ["chat"], model: "unavailable" }) })
+    renderApp("#/chat")
+    expect(await screen.findByText("Waiting for an earlier question")).toBeInTheDocument()
+    expect(screen.getAllByTestId("model-state")).toHaveLength(1)
+  })
+
   test("the header says so too while the supervisor still runs", async () => {
     mockApi({ ...CHAT, "/me": ok({ ...me, features: ["chat"], model: "unavailable" }) })
     renderApp("#/chat")

@@ -94,6 +94,8 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
     // A turn the worker has not picked up yet has no activity at all: it waits the same way.
     const waiting = turn.activity == null || turn.activity.stage === "waiting"
     const modelDown = !earlierAhead && waiting && me.data?.model === "unavailable"
+    // Behind another question, one with no activity yet still says what it waits for.
+    const activity = turn.activity ?? (earlierAhead ? { stage: "waiting" as const, tool: null, calls_used: null, calls_cap: null, seconds: null, since: null } : null)
     return (
       <div className={phone ? k.answer : "jc-answer"} data-testid="turn-queued">
         <span className={phone ? k.mark : "hy-msg__mark grid place-items-center"} aria-hidden="true">
@@ -112,10 +114,10 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
               />
             </span>
           )}
-          {turn.activity ? (
+          {activity ? (
             <p className={phone ? k.meta : "hy-meta hy-num"} data-testid="activity">
               {/* What John is doing, in words; steps and seconds are under Details once it answers. */}
-              {activityLine(t, { ...turn.activity, calls_used: null, calls_cap: null, seconds: null }, earlierAhead)}
+              {activityLine(t, { ...activity, calls_used: null, calls_cap: null, seconds: null }, earlierAhead)}
             </p>
           ) : null}
           {/* Only the first turn in line can be waiting for the model itself. */}
