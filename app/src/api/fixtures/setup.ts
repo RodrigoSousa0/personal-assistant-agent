@@ -320,6 +320,10 @@ export function setupRoute(method: string, path: string, body: unknown): Routed 
   const disconnect = /^\/sources\/([^/]+)\/disconnect$/.exec(route)
   if (disconnect) {
     const name = decodeURIComponent(disconnect[1] ?? "")
+    // The server accepts only these keys (setup.py DISCONNECTABLE) and answers 404 to anything else.
+    if (!["gmail", "calendar", "whatsapp"].includes(name)) {
+      return { status: 404, body: { schema: 1, error: { category: "not_found", message: "" } } }
+    }
     return hold([
       fixed("Disconnect "),
       owner(name),
