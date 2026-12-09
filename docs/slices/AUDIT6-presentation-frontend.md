@@ -142,6 +142,13 @@ for real there. Found and fixed, each with a test:
 | U10 | Memory filed the Christmas plan under "Earlier" (it was *noted* earlier); "Show 1 earlier plans". | "Noted in the last 30 days" / "Noted earlier"; "Show 1 plan noted earlier". |
 | U11 | An app test built its dates from the real clock under the suite's fixed clock: from 9 December the 30-day line moved and the test failed (CI would have gone red). | The data is built inside each test. |
 
+| U12 | **The flagship's header said "Done and checked"** while the task waits for the booking: the five dots count John's own step (the notice, read back), not the task. | An open task's caption says "John's step is done and checked"; a closed one still says "This is done". |
+| U13 | The same quote twice in a task's evidence ("Natal" above the message that contains it). | A cited span inside a wider citation of the same message revision is shown once (a structural span check, no wording rule). |
+| U14 | An undated task's page said "no date" (the terminal's words, lower case) while the list said "Date not fixed yet". | The page sends no due text for an undated task and the app says "No date yet". |
+| U15 | Event rows read "at Tue 22 Dec" for a day with no time. | "on Tue 22 Dec"; a timed event keeps "at 14:00". |
+| U16 | Memory > About you showed a bare "en": a saved language preference is stored as its code. | The view marks a language note (one bit; the note's key is not validated text) and the app shows "Language: English". |
+| U17 | **CI on `e27db553` failed (Windows integration):** with 047, cancelling a task or correcting a fact no longer retired the finished preparation built on it (`test_cancellation_invalidates_published_result_and_reminder`, the D5 demo's `correction_purges_output`). | Migration 048: a new task revision retires the runs of the revision it replaces (by request key or by the preparation published from the run); a new revision of a fact retires the runs that pinned the fact it replaces. An unrelated new message still keeps the options. |
+
 Checked and fine: approving with a one-use code (Get a code, type it, Yes: "Approved; it goes out
 on the next pass", the count drops); Today's suggestion rows, Show more, the glance legend; Tasks
 filters and search; Memory search and the person's role; Ctrl+K; theme; sidebar; keyboard focus;
@@ -159,6 +166,25 @@ Not changed, and why:
   task whose seeded preparation has no flight run.
 - Setup pages and "Last active" read wrong **only in the seed world**, which does not wire the
   setup routes or the runtime; `john run` does. Check them once on the demo machine.
+
+## Harness cleanup (ponytail audit of the `john` command surface)
+
+A read-only audit compared every registered `john` verb with the help, the hidden verbs, the
+Telegram menu, the bare-command table and the help texts. Nothing was broken; done before the demo:
+
+- Six names with no caller deleted (`PROGRAMS`, `PROGRAM_VERBS`, `_fix_commands`,
+  `MAX_EVIDENCE_DAYS`, `_force_terminal`, `_SENT_STATES`), each confirmed by grep.
+- The bare-command module no longer claims the Telegram menu sends commands bare (the six menu
+  commands take no argument); a test now keeps the two tables of scripted owner verbs equal.
+
+Left as it is: `john help` prints the chat's command list (`/status`, `/forget chat`) while
+`john --help` prints the shell verbs. It looks like two lists, but the help verb is held to say
+what the chat's `/help` says (`test_command_parity.py`); for the demo, show `john --help`.
+
+Left for after the presentation (they change owner-visible text that tests pin): generating the
+Telegram/app `HELP_TEXT` from one table with the terminal's `/help`, a shorter owner help, and
+checking `BARE_COMMANDS` against the router grammar (it lacks `due`, `rename`, `remind`, `wait`,
+`step`, `plan`, which then get the router's refusal instead of their choices).
 
 ## Telegram texts
 
@@ -206,6 +232,10 @@ verbs hidden, `docs/superpowers` and old explainers moved under `docs/delivery/a
 
 The second pass (user testing against the real app server) fixed eleven more (U1–U11), the most
 important being U1: the flagship's flight options no longer vanish when another message arrives.
+A third pass fixed six more (U12–U17): the flagship's header no longer claims "Done and checked"
+for an open task, and migration 048 restores what CI caught, a cancel or a correction retiring
+the output built on the old state. The harness cleanup above removed six dead names and
+pinned two command tables together.
 
 Remains, by decision or for lack of the owner's data: the Gmail automated-mail flag (S9, needs a
 core type, a migration and a GPU-measured prompt); duplicate suggestions of one deadline (S10,
