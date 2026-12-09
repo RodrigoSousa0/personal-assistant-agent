@@ -1,4 +1,4 @@
-import type { ChatAnswer, Turn } from "../types"
+import type { ChatAnswer, ConfirmationItem, Turn } from "../types"
 
 // APP-7a fixtures: what the router answers to the Tools and Sources command lines, in the words of
 // its own text replies (tools_text.py, bare_commands.py). Every name is invented.
@@ -13,12 +13,44 @@ const reply = (text: string): ChatAnswer => ({
   reply: text,
 })
 
-export const heldAnswer: ChatAnswer = {
+export const heldAnswer: Extract<ChatAnswer, { kind: "held" }> = {
   schema: 1,
   kind: "held",
   confirmation_id: "cnf_code01",
   repeated: false,
   reply: "Confirm it on the card with a code.",
+}
+
+/** The cards the held skill and sender lines made, so the card matches the change that was asked for. */
+export const toolHeld: ConfirmationItem[] = []
+
+export function resetToolHeld(): void {
+  toolHeld.length = 0
+}
+
+function heldFor(text: string): ChatAnswer {
+  const skill = /^\/skills enable (\S+)$/.exec(text)
+  const sender = /^\/sources include-sender (\S+)$/.exec(text)
+  const learning = text === "/skills learning on"
+  if (!skill && !sender && !learning) return heldAnswer
+  const id = `cnf_tool${toolHeld.length + 1}`
+  const preview: ConfirmationItem["preview"] = skill
+    ? [{ t: "fixed", origin: null, text: "Turn on the skill: ", altered: false }, { t: "quoted", origin: "owner", text: skill[1] ?? "", altered: false }]
+    : sender
+      ? [{ t: "fixed", origin: null, text: "Read mail from this sender again: ", altered: false }, { t: "quoted", origin: "owner", text: sender[1] ?? "", altered: false }]
+      : [{ t: "fixed", origin: null, text: "Let John draft new routines from what you do", altered: false }]
+  toolHeld.push({
+    id,
+    kind: "setup",
+    confirm_with: "code",
+    asked_in: "app",
+    turn_id: null,
+    task_id: null,
+    preview,
+    digest: `sha256:${"d4".repeat(31)}${(toolHeld.length + 1).toString(16).padStart(2, "0")}`,
+    expires_at: "2026-11-24T08:30:00Z",
+  })
+  return { ...heldAnswer, confirmation_id: id }
 }
 
 /** A held command, as the router's table decides it (held_commands.py): these ask for a code. */
@@ -46,7 +78,7 @@ const lists: Record<string, string> = {
 
 /** The answer to a `/` line of the Tools screen or the Sources controls, or null for any other. */
 export function toolAnswer(text: string): ChatAnswer | null {
-  if (HELD.some((pattern) => pattern.test(text))) return heldAnswer
+  if (HELD.some((pattern) => pattern.test(text))) return heldFor(text)
   const list = lists[text]
   if (list !== undefined) return reply(list)
   if (/^\/(skills|workflows|mcp|sources|pause|resume|sites)\b/.test(text)) return reply("Done.")

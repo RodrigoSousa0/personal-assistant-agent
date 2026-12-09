@@ -3,6 +3,7 @@
 // after a few polls; confirmed routes add an item to the held list that `/confirmations` serves,
 // and its Yes applies the change here, so the screens can be walked end to end.
 import type { ConfirmationItem, PreviewPart } from "../types"
+import { resetToolHeld } from "./tools"
 
 interface Routed {
   status: number
@@ -88,6 +89,7 @@ export function resetSetupFixtures(): void {
   jobs = new Map()
   effects.clear()
   setupHeld.length = 0
+  resetToolHeld()
   state = initial()
 }
 

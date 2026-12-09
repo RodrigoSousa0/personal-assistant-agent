@@ -502,7 +502,8 @@ import {
 } from "./ad38"
 import { DEVICE_KEY, readDevice, writeDevice } from "../device"
 import { buildSeed, type Seed } from "./seed"
-import { fixtureQuestion, fixtureTurn, freshTurns, newFixtureConversation, toolAnswer } from "./tools"
+import { fixtureQuestion, fixtureTurn, freshTurns, newFixtureConversation, toolAnswer, toolHeld } from "./tools"
+export { toolAnswer, toolHeld } from "./tools"
 import { setupHeld, setupProvider, setupRoute } from "./setup"
 
 export { resetSetupFixtures, setupHeld } from "./setup"
@@ -589,7 +590,7 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
     if (sent) return ok(sent)
     if (/^\/chat\/turns\/turn_216$/.test(clean)) return ok({ ...turnAnswered, turn_id: "turn_216", question: "What is on tomorrow?" })
     const seed = seeded()
-    if (clean === "/confirmations") return { status: 200, body: { ...seed.confirmations, items: [...seed.confirmations.items, ...setupHeld] } }
+    if (clean === "/confirmations") return { status: 200, body: { ...seed.confirmations, items: [...seed.confirmations.items, ...setupHeld, ...toolHeld] } }
     const card = /^\/approvals\/([^/]+)$/.exec(clean)
     if (card) {
       const found = seed.approvalCards[decodeURIComponent(card[1] ?? "")]

@@ -55,7 +55,6 @@ export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDeci
   const [typed, setTyped] = useState("")
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [nudge, setNudge] = useState(false)
   const hintId = useId()
   const problemId = useId()
   const data = card.data
@@ -122,7 +121,6 @@ export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDeci
         const answer = await approvalCode(actionId, data.payload_hash)
         setIssued({ answer, hash: data.payload_hash })
         setTyped("")
-        setNudge(false)
       } catch (error) {
         fail(error, "approval")
       }
@@ -168,7 +166,7 @@ export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDeci
   const phone = readDevice() !== null
   // Yes is never a silent grey: without the whole code it says what is missing, and sends nothing.
   const missing = live === null ? t("codeGetFirst") : typed.length < 6 ? t("codeNeedAll") : null
-  const yes = () => (missing === null ? void approveIt() : setNudge(true))
+  const yes = () => void approveIt()
   return (
     <article className="jc-decision" data-kind="approval" aria-label={t("approvalFor", { label: data.label })} data-testid="approval-card">
       <div className="jc-decision__head">
@@ -218,19 +216,18 @@ export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDeci
               typed={typed}
               onTyped={(value) => {
                 setTyped(value)
-                setNudge(false)
-                setProblem(null)
+                        setProblem(null)
               }}
               onGet={() => void getCode()}
               disabled={false}
               busy={busy}
-              describedBy={[nudge && missing ? hintId : "", problem ? problemId : ""].join(" ").trim() || undefined}
+              describedBy={[missing ? hintId : "", problem ? problemId : ""].join(" ").trim() || undefined}
               invalid={problem !== null}
             />
           )}
           <div className="hy-row gap-2">
             {phone ? null : (
-              <button type="button" className={narrow ? `${kit.btn.primary} min-w-20 flex-1` : "hy-btn hy-btn--primary min-h-12 min-w-20 lg:min-h-10"} disabled={busy} onClick={yes}>
+              <button type="button" className={narrow ? `${kit.btn.primary} min-w-20 flex-1` : "hy-btn hy-btn--primary min-h-12 min-w-20 lg:min-h-10"} disabled={busy || missing !== null} aria-describedby={missing && !phone ? hintId : undefined} onClick={yes}>
                 {t("yes")}
               </button>
             )}
@@ -238,8 +235,8 @@ export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDeci
               {t("no")}
             </button>
           </div>
-          {nudge && missing && !phone ? (
-            <p className="hy-secondary text-warning" id={hintId} role="alert">
+          {missing && !phone ? (
+            <p className="hy-secondary text-warning" id={hintId}>
               {missing}
             </p>
           ) : null}

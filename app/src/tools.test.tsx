@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
-import { answers, confirmations, me, memory } from "@/api/fixtures"
+import { answers, confirmations, me, memory, toolAnswer, toolHeld } from "@/api/fixtures"
 import { connectionChoices, parseWorkflowRows, toolLine, tryLine } from "@/api/toolLines"
 import { ALL, mockApi, ok, posts, renderApp, withFeatures, type Overrides } from "@/test/helpers"
 
@@ -140,12 +140,15 @@ describe("the Tools screen", () => {
   })
 
   test("a held skill change shows the confirmation card and nothing is decided by the click", async () => {
-    const { calls } = api({ "POST /chat/messages": ok(answers.held) })
+    // AUDIT6 B8: the fixture's held card is the skill change that was asked for, not a site.
+    const { calls } = mockApi({ ...ON, "POST /chat/messages": (call) => ok(toolAnswer((call.body as { text: string }).text)), "/confirmations": () => ok({ ...confirmations, items: [...confirmations.items, ...toolHeld] }) })
     await tools()
     const bills = within(section("Skills John can use")).getByRole("switch", { name: "Bill reminders" })
     fireEvent.click(bills)
     const card = await within(section("Skills John can use")).findByTestId("confirmation-card")
-    expect(within(card).getByText("docs.example.org")).toBeInTheDocument()
+    expect(card).toHaveTextContent("Turn on the skill")
+    expect(within(card).getByText("bill-reminders")).toBeInTheDocument()
+    expect(card).not.toHaveTextContent("trusted sites")
     expect(posts(calls)).toHaveLength(1)
     expect(bills).toHaveAttribute("aria-checked", "false")
   })
