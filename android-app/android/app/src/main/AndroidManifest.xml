@@ -44,6 +44,8 @@
     <!-- mDNS discovery of John on the Wi-Fi needs a multicast lock -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Android 17+ (target 37) blocks every LAN connection, the WebView's included, without it -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- In-app scan of the pairing QR code -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />

@@ -32,7 +32,8 @@ release. On the computer, More → Devices shows a "Get the Android app" card wi
 `https://github.com/RodrigoSousa0/personal-assistant-agent/releases/latest/download/john-ai.apk`.
 
 1. Scan this code, download john-ai.apk and let Chrome install apps when Android asks.
-2. Open John AI on the phone and tap Pair with QR.
+2. Open John AI on the phone. On Android 17 and later, allow "access local network devices" when
+   Android asks: without it the app cannot reach John on the Wi-Fi. Then tap Pair with QR.
 
 The repository is public, so the download needs no GitHub account. To check the file, compare its
 SHA-256 with `john-ai.apk.sha256` from the same release. A phone with a debug build from adb cannot
