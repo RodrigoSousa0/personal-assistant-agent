@@ -24,6 +24,19 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
 | D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below. v1.0.0 notes: [release-v1.md](../archive/release-v1.md) | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
 
+## Presentation fixes — 9 December 2026 (cloud session, on `main` after `v2.6.2`)
+
+Built on their own branches, reviewed, merged into `main`. Checks were targeted (the app suite in
+full, the touched backend tests, ruff and pyright); the full offline suite runs in CI on the
+pushed commit. Nothing here was checked against the owner's live install. Findings, verdicts and
+what remains: [AUDIT6-presentation-frontend.md](../slices/AUDIT6-presentation-frontend.md).
+
+| ID | What | Branch | Status | Mode |
+|---|---|---|---|---|
+| MEMUI | a person's role (`about`) under the name and in chat search, People/Plans/Other panels, a labelled two-column memory map | `slice/memui-people-and-map` | in_progress | fixture_only |
+| APPFIX | Status and Setup tell the truth without a keyring read per poll (Telegram from its files, the Claude key "not checked here"), no raw codes, WhatsApp `is_connected` awaited, chat source chips collapsed, Devices, More, Activity and Browser form fixes | `slice/appfix-status-truth` | in_progress | fixture_only |
+| AUDIT6 | task rows with a stage word and due distance, desktop columns, timeline legend, honest flight copy, Disconnect by key, tool answers once, Advanced routines as rows, Yes off until the code is whole, same-day duplicate deadline/bill linked, shorter `john --help`, plain `.env`/second-run/busy lines, SIGHUP drains, flagship demo script with a message that works | `slice/audit6-*` | in_progress | fixture_only |
+
 ## Delivery 2.5.0 — 6 December 2026 (evening merges on `main`, up to `b2b8c2b`)
 
 Merged after the app section below, each built on its own branch and then merged into `main`
