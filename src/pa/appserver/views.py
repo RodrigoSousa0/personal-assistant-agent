@@ -478,6 +478,10 @@ def _option(o: FlightOption, hidden: bool) -> dict[str, object]:
     }
 
 
+def _has_due(window: TimeWindow) -> bool:
+    return any(v is not None for v in (window.start, window.start_day, window.end, window.end_day))
+
+
 def _preparation(d: ViewDeps, obligation: Obligation, hidden: bool) -> dict[str, object] | None:
     """The stored preparation text and typed flight options of exactly this revision. Either may
     be missing; the options alone are enough to show a preparation."""
@@ -588,7 +592,8 @@ def task_detail(d: ViewDeps, obligation_id: str) -> dict[str, object] | None:
     ]
     return {
         "schema": 1,
-        "why": why_to_json(why),
+        # An undated task sends no due text: the app words "no date" itself.
+        "why": why_to_json(why) | ({} if _has_due(obligation.due) else {"due": ""}),
         "kind": obligation.kind.value,
         "handle": task_handle(obligation.obligation_id),
         "evidence": _evidence(d, obligation, hidden),

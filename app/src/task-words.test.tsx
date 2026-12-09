@@ -47,3 +47,10 @@ test("a finished or suggested task does not say John is keeping track of it", as
   expect(await screen.findByText("This is done")).toBeInTheDocument()
   expect(screen.queryByText("John is keeping track of this")).toBeNull()
 })
+
+test("an undated task says it has no date yet, in the app's words", async () => {
+  const trip = taskDetails.obl_trip01!
+  mockApi({ "/tasks/obl_trip01": ok({ ...trip, why: { ...trip.why, due: "" } }) })
+  renderApp("#/tasks/obl_trip01")
+  expect(await screen.findByText("No date yet")).toBeInTheDocument()
+})

@@ -810,6 +810,14 @@ def test_a_task_with_options_but_no_preparation_text_is_prepared_in_the_list(
     assert prepared() is True
 
 
+def test_an_undated_task_page_sends_no_due_text(rig: Rig, api_client: TestClient) -> None:
+    # The terminal's "no date" is not the app's words: the app says it itself.
+    undated = get_json(api_client, f"/api/v1/tasks/{rig.task_ids['blocked']}")
+    assert undated["why"]["due"] == ""
+    dated = get_json(api_client, f"/api/v1/tasks/{rig.task_ids['due_today']}")
+    assert dated["why"]["due"] != ""
+
+
 def test_the_task_page_has_evidence_history_reminders_preparation_and_actions(
     rig: Rig, api_client: TestClient
 ) -> None:

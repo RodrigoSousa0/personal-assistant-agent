@@ -328,7 +328,7 @@ function Body({ detail }: { detail: Detail }) {
         <h1 className="john-detail-title">
           <Text value={why.title} />
         </h1>
-        {why.due ? <p className="hy-secondary hy-num">{valueText(why.due, zone)}</p> : null}
+        <p className="hy-secondary hy-num">{why.due ? valueText(why.due, zone) : t("noDate")}</p>
         {awaiting && closesKeys[awaiting] ? (
           <p className="hy-secondary text-ink-muted" data-testid="closes-when">
             {t(closesKeys[awaiting])}
