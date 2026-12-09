@@ -140,6 +140,7 @@ function MoreIndex() {
           key={sub}
           href={hrefFor("more", sub)}
           icon={icon}
+          label={t(title)}
           tone={todo ? "warning" : "neutral"}
           title={t(title)}
           subtitle={todo ? t(left === 1 ? "setupStepsLeftOne" : "setupStepsLeft", { n: left }) : t(hint)}
@@ -171,7 +172,7 @@ function MoreIndex() {
         {ordered.map(({ sub, title, hint, icon: Icon }) => {
           const todo = sub === "setup" && left > 0
           return (
-            <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm">
+            <a key={sub} href={hrefFor("more", sub)} className="hy-cellrow min-h-14 text-sm" aria-label={t(title)}>
               <span className={`hy-cellrow__icon${todo ? " text-warning" : ""}`}>
                 <Icon aria-hidden="true" />
               </span>
@@ -354,6 +355,11 @@ const codeKeys: Record<string, Key> = {
   proposed_waiting: "codeProposedWaiting",
   unconfirmed: "codeUnconfirmed",
   not_set_up: "codeNotSetUp",
+  hosted_key_unreadable: "codeHostedKeyUnknown",
+  hosted_key_unchecked: "codeHostedKeyUnknown",
+  hosted_model_refused: "codeHostedModelRefused",
+  poll_conflict: "codePollConflict",
+  channel_failing: "codeChannelFailing",
 }
 
 const taskCountKeys: Record<string, Key> = {
@@ -409,9 +415,9 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
                 <TriangleAlert />
               </span>
               <div className="hy-list__body">
-                <b>{area ? t(area) : row.area}</b>
+                <b>{area ? t(area) : t("areaUnknown")}</b>
                 <br />
-                <span>{code ? t(code) : row.code}</span>
+                <span>{code ? t(code) : t("codeUnknown")}</span>
                 {row.fix.length > 0 ? (
                   <>
                     <span className="hy-secondary mt-1 block">{t("fixOnComputer")}</span>
@@ -737,8 +743,8 @@ function PhoneStatusRows({ rows, title }: { rows: StatusRow[]; title: string }) 
               key={`${row.area}-${row.code}-${index}`}
               icon={TriangleAlert}
               tone="warning"
-              title={area ? t(area) : row.area}
-              subtitle={code ? t(code) : row.code}
+              title={area ? t(area) : t("areaUnknown")}
+              subtitle={code ? t(code) : t("codeUnknown")}
               after={row.fix.length > 0 ? <div className="-mt-1 pr-3.5 pb-3 pl-[58px]"><FixSteps fix={row.fix} /></div> : null}
             />
           )

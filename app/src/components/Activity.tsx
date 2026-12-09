@@ -122,7 +122,9 @@ export function ActivityList({ data, compact = false }: { data: Agents; compact?
   const { t, zone } = useI18n()
   const now = useNow(60_000)
   const day = runsToday(data.runs, now, zone)
-  const privacy = day.runs === 1 ? t("privacyLineOne", { hosted: day.hosted }) : t("privacyLine", { n: day.runs, hosted: day.hosted })
+  // `hosted` counts the runs whose provider is Claude; every other run stayed on this computer.
+  const local = day.runs - day.hosted
+  const privacy = day.runs === 1 ? t("privacyLineOne", { hosted: day.hosted, local }) : t("privacyLine", { n: day.runs, hosted: day.hosted, local })
   if (useLayout() === "phone")
     return (
       <div className="flex flex-col">

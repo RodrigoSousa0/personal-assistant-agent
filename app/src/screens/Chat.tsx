@@ -1,7 +1,7 @@
 import { ArrowUp, ListChecks, Quote, TriangleAlert } from "lucide-react"
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react"
 import { history, isFinal } from "@/api/harness"
-import type { Activity, Turn, TurnsPage } from "@/api/types"
+import type { Activity, Citation, Turn, TurnsPage } from "@/api/types"
 import { useResource } from "@/api/useResource"
 import { ChatControls, ChatOptionsToggle } from "@/components/ChatControls"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
@@ -84,6 +84,49 @@ const k = {
   meta: `text-[14px] ${kit.muted}`,
 }
 
+/** Identical citations are one chip with a count: a reply that read the calendar eight times shows
+ * one "Google Calendar, 8 Nov ×8", not eight. Equal means the same kind, task and label. */
+function groupCitations(citations: Citation[]): { citation: Citation; count: number }[] {
+  const groups = new Map<string, { citation: Citation; count: number }>()
+  for (const citation of citations) {
+    const key = JSON.stringify([citation.kind, citation.task_id, citation.label])
+    const found = groups.get(key)
+    if (found) found.count += 1
+    else groups.set(key, { citation, count: 1 })
+  }
+  return [...groups.values()]
+}
+
+/** The sources behind a reply, folded away until asked for: most replies need no proof on screen. */
+function Sources({ citations, phone }: { citations: Citation[]; phone: boolean }) {
+  const { t } = useI18n()
+  const groups = groupCitations(citations)
+  return (
+    <details className="jc-details hy-meta" data-testid="sources">
+      <summary>{t("chatSources", { n: groups.length })}</summary>
+      <ul className="mt-1.5 flex flex-wrap gap-1.5" aria-label={t("citations")}>
+        {groups.map(({ citation, count }, index) => (
+          <li key={index}>
+            {citation.kind === "task" && citation.task_id ? (
+              <a href={hrefFor("tasks", citation.task_id)} className={phone ? k.cite : "jc-cite"}>
+                <ListChecks aria-hidden="true" />
+                <Text value={citation.label} />
+                {count > 1 ? <span className="tabular-nums"> ×{count}</span> : null}
+              </a>
+            ) : (
+              <span className={phone ? k.cite : "jc-cite"}>
+                <Quote aria-hidden="true" />
+                <Text value={citation.label} />
+                {count > 1 ? <span className="tabular-nums"> ×{count}</span> : null}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
 function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
   const { t } = useI18n()
   const { me } = useApp()
@@ -152,23 +195,7 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
           <bdi>{text}</bdi>
         </p>
         {turn.state === "answered" && turn.reply && turn.reply.citations.length > 0 ? (
-          <ul className="flex flex-wrap gap-1.5" aria-label={t("citations")}>
-            {turn.reply.citations.map((citation, index) => (
-              <li key={index}>
-                {citation.kind === "task" && citation.task_id ? (
-                  <a href={hrefFor("tasks", citation.task_id)} className={phone ? k.cite : "jc-cite"}>
-                    <ListChecks aria-hidden="true" />
-                    <Text value={citation.label} />
-                  </a>
-                ) : (
-                  <span className={phone ? k.cite : "jc-cite"}>
-                    <Quote aria-hidden="true" />
-                    <Text value={citation.label} />
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
+          <Sources citations={turn.reply.citations} phone={phone} />
         ) : null}
         {turn.state === "answered" && turn.activity ? (
           <Details>

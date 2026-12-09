@@ -122,6 +122,22 @@ function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
 
 const ASSET_LIMIT = 3
 
+/** The host of what the owner typed: a pasted address (`https://leho.example/path`) or a bare host.
+ * Parsed structurally with `URL`; a value that is neither goes on as typed, so the server's own
+ * check (unchanged) says no. */
+export function hostOf(typed: string): string {
+  const text = typed.trim()
+  for (const candidate of [text, `https://${text}`]) {
+    try {
+      const { hostname } = new URL(candidate)
+      if (hostname !== "") return hostname
+    } catch {
+      // not an address in this form: try the next
+    }
+  }
+  return text
+}
+
 function AddSite() {
   const { t } = useI18n()
   const id = useId()
@@ -143,7 +159,7 @@ function AddSite() {
     if (!ready) return
     void once.run(async () => {
       setError(null)
-      const address = host.trim()
+      const address = hostOf(host)
       try {
         const answer = await setup.addSite({ name: name.trim(), host: address, family: "course_deadlines", ...(assetHosts.length > 0 ? { asset_hosts: assetHosts } : {}) })
         setHeld({ id: answer.confirmation_id, host: address })
