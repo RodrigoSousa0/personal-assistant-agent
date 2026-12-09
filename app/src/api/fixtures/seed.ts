@@ -192,7 +192,10 @@ export function buildSeed(now: number, base: SeedBase): Seed {
 
   const item = (text: string, task_id: string | null = null, when: string | null = null): TodayItem => ({ text, task_id, action_id: null, at: when })
   const byId = (id: string) => allTasks.find((t) => t.id === id)?.title ?? null
-  const overdue = ["obl_a01", "obl_b02", "obl_a04"].map((id) => item(byId(id) ?? "", id))
+  // Every open task whose due is past: a date-only due is late once its day is over, an instant
+  // once it has passed. Listing them all keeps Today and the Tasks groups telling one story.
+  const pastDue = (t: Task) => t.due !== null && (t.due.length === 10 ? t.due < date(0) : Date.parse(t.due) < now)
+  const overdue = allTasks.filter((t) => t.state !== "proposed" && pastDue(t)).map((t) => item(t.title ?? "", t.id))
   const dueToday = ["obl_bill01", "obl_a12", "obl_den01"].map((id) => item(byId(id) ?? "", id))
 
   // A full day on the calendar, from the school run to football.
@@ -439,14 +442,18 @@ export function buildSeed(now: number, base: SeedBase): Seed {
   const roleCounts = new Map<string, number>()
   for (const run of runs) if (run.started_at.startsWith(day)) roleCounts.set(run.role, (roleCounts.get(run.role) ?? 0) + 1)
 
+  // The small fixtures carry fixed clock times that the date shift can leave on the wrong side of
+  // now: a read is never in the future and the next check is always still ahead.
+  const pastOr = (iso: string | null) => (iso !== null && Date.parse(iso) > now ? soon(-5) : iso)
+  const aheadOr = (iso: string | null) => (iso !== null && Date.parse(iso) <= now ? soon(5) : iso)
   const sources: Sources = {
     schema: 1,
     sources: [
-      ...base.sources.sources,
+      ...base.sources.sources.map((s) => ({ ...s, last_sync_at: pastOr(s.last_sync_at), next_due_at: aheadOr(s.next_due_at) })),
       { name: "WhatsApp", state: "ok", last_sync_at: soon(-3), next_due_at: soon(2), problem: null, fix: null },
       { name: "Outlook", state: "off", last_sync_at: null, next_due_at: null, problem: null, fix: null },
       // Watched sites (AD-42) are listed like any other source.
-      { name: "Leho", state: "ok", last_sync_at: soon(-30), next_due_at: soon(0), problem: null, fix: null },
+      { name: "Leho", state: "ok", last_sync_at: soon(-30), next_due_at: soon(15), problem: null, fix: null },
       { name: "Course portal", state: "failing", last_sync_at: soon(-1440), next_due_at: null, problem: "Signed out", fix: "Open Setup, School and other sites, and press Sign in." },
     ],
   }

@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { status } from "@/api/fixtures"
-import { failure, mockApi, ok, renderApp } from "@/test/helpers"
+import { failure, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
 // Acceptance 17: More, with the status, the checks line and "this browser".
 
@@ -92,7 +92,7 @@ describe("More", () => {
   })
 
   test("the checks line shows while /checks answers 404", async () => {
-    mockApi({ "/checks": failure(404, "invalid_input", "Not found.") })
+    mockApi({ ...withFeatures([], { origin: "lan" }), "/checks": failure(404, "invalid_input", "Not found.") })
     renderApp("#/more/status")
     expect(await screen.findByText("For the full checks, use the computer.")).toBeInTheDocument()
   })

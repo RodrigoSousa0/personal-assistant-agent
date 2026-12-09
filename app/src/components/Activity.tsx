@@ -49,7 +49,8 @@ function outcomeTone(outcome: string | null): "positive" | "warning" | "danger" 
  */
 function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
   const { t, zone } = useI18n()
-  const lan = useApp().me.data?.origin === "lan"
+  const { me, tasks } = useApp()
+  const lan = me.data?.origin === "lan"
   const phone = useLayout() === "phone"
   // A number with its meter is said once, by the meter; the line keeps only what has no meter.
   const callsMeter = run.calls_used !== null && run.calls_cap !== null
@@ -64,6 +65,11 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
         : run.outcome.replaceAll("_", " ")
   const tone = outcomeTone(run.outcome)
   const facts = [...parts, run.provider === null ? null : whereRan(t, run.provider, lan), formatInstant(run.started_at, zone)].filter(Boolean).join(" · ")
+  // Several runs can open the same task, so the link's name carries the task and which run it is.
+  const taskTitle = tasks.data?.tasks.find((x) => x.id === run.task_id)?.title ?? null
+  const linkName = t("openTaskNamed", {
+    title: [taskTitle, roleName(t, run.role), formatInstant(run.started_at, zone)].filter(Boolean).join(", "),
+  })
   const meters =
     callsMeter || timeMeter ? (
       <>
@@ -85,7 +91,7 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
           </div>
           {meters ? <div className="flex flex-col gap-2">{meters}</div> : null}
           {run.task_id ? (
-            <a href={hrefFor("tasks", run.task_id)} className={`inline-flex min-h-11 w-fit items-center text-[14px] font-medium underline underline-offset-4 decoration-kit-border ${strong}`}>
+            <a href={hrefFor("tasks", run.task_id)} aria-label={linkName} className={`inline-flex min-h-11 w-fit items-center text-[14px] font-medium underline underline-offset-4 decoration-kit-border ${strong}`}>
               {t("openTask")}
             </a>
           ) : null}
@@ -107,6 +113,7 @@ function RunRow({ run, compact }: { run: AgentRun; compact: boolean }) {
         {run.task_id ? (
           <a
             href={hrefFor("tasks", run.task_id)}
+            aria-label={linkName}
             className="hy-secondary inline-flex min-h-11 w-fit items-center gap-1.5 text-ink underline decoration-[color-mix(in_srgb,currentColor_35%,transparent)] underline-offset-4 lg:min-h-0"
           >
             {t("openTask")}

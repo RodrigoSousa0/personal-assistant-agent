@@ -488,7 +488,7 @@ export function ChatScreen() {
                 aria-describedby={on ? undefined : note}
                 onClick={() => {
                   stick.current = true
-                  void chat.send(t(key), "chip")
+                  void chat.send(t(key), "chat")
                 }}
               >
                 {t(key)}

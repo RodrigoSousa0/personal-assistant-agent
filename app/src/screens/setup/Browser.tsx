@@ -69,6 +69,11 @@ function SiteRow({ site, reload }: { site: Site; reload: () => void }) {
           <span className="hy-secondary text-ink" data-testid="site-status">
             {site.approved ? statusLine(t, site, formatTime(site.last_read_at ?? "", zone)) : t("browserStatePending")}
           </span>
+          {site.approved && site.state === "layout_changed" ? (
+            <p className="hy-meta mt-1 max-w-prose" data-testid="site-changed-next">
+              {t("browserChangedNext")}
+            </p>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <button

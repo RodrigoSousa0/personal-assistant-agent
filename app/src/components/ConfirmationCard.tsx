@@ -161,7 +161,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
             </button>
           </div>
           {missing ? (
-            <p className="hy-secondary text-warning" id={hintId}>
+            <p className="hy-secondary" id={hintId}>
               {missing}
             </p>
           ) : null}

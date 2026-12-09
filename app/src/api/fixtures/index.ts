@@ -9,6 +9,7 @@ import type {
   Memory,
   Pairing,
   Sources,
+  Status,
   Task,
   TaskDetail,
   TaskKind,
@@ -476,7 +477,7 @@ export const sources: Sources = {
       last_sync_at: "2026-11-23T18:00:00Z",
       next_due_at: null,
       problem: "Gmail: sign-in expired",
-      fix: "Run john setup gmail on this computer to sign in again.",
+      fix: "Run john onboard google on this computer to sign in again.",
     },
     {
       name: "Telegram",
@@ -498,6 +499,7 @@ import {
   inbox,
   status,
   turnAnswered,
+  turnEarlier,
   turnsPage,
 } from "./ad38"
 import { DEVICE_KEY, readDevice, writeDevice } from "../device"
@@ -547,6 +549,15 @@ function live<T>(value: T): T {
   ) as T
 }
 
+/** The status counts come from the same seed Today, Tasks and the inbox show, so they agree. */
+function statusFor(seed: Seed): Status {
+  const proposed = seed.tasks.tasks.filter((t) => t.state === "proposed").length
+  return {
+    ...live(status),
+    tasks: { ...status.tasks, open: seed.tasks.tasks.length - proposed, proposed, approvals: seed.inbox.items.length },
+  }
+}
+
 /** The rich sample set (seed.ts) on the live clock, built from the small fixtures moved to now. */
 function seeded(): Seed {
   return buildSeed(
@@ -583,6 +594,8 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
       return ok({ ...me, provider: setupProvider(), origin: phoneMode() ? "lan" : me.origin, features: ["chat", "commands", "confirmations", "approvals"] })
     }
     if (clean === "/chat/turns") {
+      // "Show earlier" asks with `before=`: the one older page is the last, so the list ends.
+      if (path.includes("before=")) return ok({ ...turnsPage, turns: [turnEarlier], more: false })
       const turns = freshTurns()
       return ok(turns === null ? turnsPage : { ...turnsPage, turns, more: false })
     }
@@ -614,7 +627,7 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
       "/sources": seed.sources,
       "/memory": seed.memory,
       "/devices": seed.devices,
-      "/status": live(status),
+      "/status": statusFor(seed),
     }
     return table[clean] !== undefined ? { status: 200, body: table[clean] } : null
   }
@@ -639,7 +652,7 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
 export function fixtureRoute(method: string, path: string, payload?: unknown): Routed {
   if (path === "/session") return { status: 204, body: null }
   // APP-7: the setup routes answer in both modes, so their screens work against the plain fixtures.
-  const setup = setupRoute(method, path, payload)
+  const setup = setupRoute(method, path, payload, liveMode())
   if (setup) return setup
   if (liveMode()) {
     const routed = liveRoute(method, path, payload)

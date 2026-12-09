@@ -86,6 +86,15 @@ describe("chat on", () => {
     expect((posts(calls)[0]?.body as { text: string }).text).toBe("What did you do today?")
   })
 
+  test("a chip answered on the chat screen does not toast Open chat", async () => {
+    mockApi({ ...CHAT, ...EMPTY, "POST /chat/messages": ok(answers.question), "/chat/turns/turn_216": ok({ ...turnAnswered, turn_id: "turn_216", question: "x" }) })
+    renderApp("#/chat")
+    await waitFor(() => expect(box()).toBeEnabled())
+    fireEvent.click(screen.getByRole("button", { name: "What did you do today?" }))
+    expect(await screen.findByText(/I found three flights/, {}, { timeout: 3000 })).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Open chat" })).toBeNull()
+  })
+
   test("a final answer shows the reply as text and a task citation links to the task", async () => {
     mockApi({
       ...CHAT,

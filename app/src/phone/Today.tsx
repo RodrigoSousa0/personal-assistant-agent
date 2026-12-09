@@ -143,6 +143,7 @@ export function PhoneToday(props: {
   const { lan, needs: count } = useApp()
   const [open, setOpen] = useState(false)
   const n = count ?? props.needs.length
+  const folded = !open && props.rows.length > 1
   const headline = n === 0 ? t("caughtUp") : n === 1 ? t("todaySummaryOne") : t("todaySummaryMany", { n })
   // What is past drops off only when the day shown is today in the owner's zone.
   const isToday = new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(props.now) === props.date.slice(0, 10)
@@ -199,7 +200,10 @@ export function PhoneToday(props: {
         </Section>
       ) : null}
 
-      <p className={`pb-2 text-center text-[14px] ${muted}`}>{props.needs.length === 0 ? t("todayEmptyTitle") : t("nothingElse")}</p>
+      {/* "Nothing else" is true only when the list shows everything: not while it is folded to one. */}
+      {props.needs.length > 0 && folded ? null : (
+        <p className={`pb-2 text-center text-[14px] ${muted}`}>{props.needs.length === 0 ? t("todayEmptyTitle") : t("nothingElse")}</p>
+      )}
     </Page>
   )
 }
