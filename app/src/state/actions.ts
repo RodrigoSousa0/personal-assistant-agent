@@ -9,6 +9,11 @@ import { useApp } from "@/lib/app-context"
 import { useFeatures } from "./features"
 import { useToasts } from "./toasts"
 
+export interface RunOptions {
+  /** The caller shows the answer itself (inline reply or card): no toast for it. Failures still toast. */
+  quiet?: boolean
+}
+
 export interface Actions {
   /** The commands route answers and this session may act. */
   enabled: boolean
@@ -18,7 +23,7 @@ export interface Actions {
   lan: boolean
   busy: boolean
   /** Sends one command line built by `harness.command`. Never called while `enabled` is false. */
-  run: (text: string, id?: string) => Promise<ChatAnswer | null>
+  run: (text: string, id?: string, options?: RunOptions) => Promise<ChatAnswer | null>
 }
 
 /**
@@ -36,13 +41,17 @@ export function useActions(): Actions {
   const enabled = features.commands === "on" && !lan
 
   const run = useCallback(
-    async (text: string, id: string = clientId()): Promise<ChatAnswer | null> => {
+    async (text: string, id: string = clientId(), options: RunOptions = {}): Promise<ChatAnswer | null> => {
       if (!enabled || running.current) return null
       running.current = true
       setBusy(true)
       try {
         const answer = await sendLine(text, id)
-        if (answer.kind === "command") {
+        // A quiet caller shows a written reply itself; a reply-less answer still gets the plain line.
+        const shownByCaller = options.quiet && (answer.kind === "held" || (answer.kind === "command" && answer.reply))
+        if (shownByCaller) {
+          // no toast: the caller renders it
+        } else if (answer.kind === "command") {
           // A replayed command has no reply text (the server keeps none): say it plainly.
           const line = answer.reply ?? (answer.executed ? t("doneLine") : t("couldNotLine"))
           toasts.push({ text: line, tone: answer.executed ? "default" : "danger" })
@@ -59,7 +68,7 @@ export function useActions(): Actions {
         toasts.push({
           text: refusalText(t, api),
           tone: "danger",
-          action: again ? { label: t("retry"), onClick: () => void run(text, id) } : undefined,
+          action: again ? { label: t("retry"), onClick: () => void run(text, id, options) } : undefined,
         })
         return null
       } finally {

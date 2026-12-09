@@ -388,6 +388,54 @@ describe("the other confirmed routes open the card with one plain sentence", () 
   })
 })
 
+describe("AUDIT6 B1: disconnect sends the key the server accepts", () => {
+  const realSources = ok({
+    schema: 1,
+    sources: ["Gmail", "Google Calendar", "WhatsApp", "Telegram"].map((name) => ({ name, state: "ok", last_sync_at: null, next_due_at: null, problem: null, fix: null })),
+  })
+
+  test("only disconnectable sources are offered; Gmail and Google Calendar post their keys", async () => {
+    const { calls } = mockApi({ "/sources": realSources })
+    renderApp("#/more/setup/google")
+    const select = await screen.findByLabelText("Which one")
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Gmail", "Google Calendar", "WhatsApp"])
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Disconnect" }))
+    })
+    await waitFor(() => expect(posts(calls).some((c) => c.path === "/setup/sources/gmail/disconnect")).toBe(true))
+    fireEvent.change(select, { target: { value: "calendar" } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Disconnect" }))
+    })
+    await waitFor(() => expect(posts(calls).some((c) => c.path === "/setup/sources/calendar/disconnect")).toBe(true))
+  })
+
+  test("the fixture refuses a display name like the server does", async () => {
+    const { fixtureRoute } = await import("@/api/fixtures")
+    expect(fixtureRoute("POST", "/setup/sources/Gmail/disconnect", {})?.status).toBe(404)
+    expect(fixtureRoute("POST", "/setup/sources/gmail/disconnect", {})?.status).toBe(202)
+  })
+})
+
+describe("AUDIT6 B4/B5: the maintenance buttons say what they did", () => {
+  test("the mail button says it applies the sender list and lets mail go for good", async () => {
+    mockApi()
+    renderApp("#/more/setup/google")
+    expect((await screen.findAllByText("Apply my sender list")).length).toBeGreaterThan(0)
+    expect(screen.getByRole("button", { name: "Apply now" })).toBeInTheDocument()
+    expect(screen.queryByText("Check the mail again")).toBeNull()
+  })
+
+  test("Update: Check again then shows when it was checked", async () => {
+    mockApi(held)
+    renderApp("#/more/setup/update")
+    await screen.findByRole("button", { name: "Update to 1.2.0" })
+    expect(screen.queryByText(/^Checked at /)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }))
+    expect(await screen.findByText(/^Checked at \d{2}:\d{2}/)).toBeInTheDocument()
+  })
+})
+
 describe("jobs", () => {
   test("the check-up shows progress on the button, then each result", async () => {
     mockApi()

@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
-import { answers, confirmations, me, memory } from "@/api/fixtures"
-import { connectionChoices, toolLine, tryLine } from "@/api/toolLines"
+import { answers, confirmations, me, memory, toolAnswer, toolHeld } from "@/api/fixtures"
+import { connectionChoices, parseWorkflowRows, toolLine, tryLine } from "@/api/toolLines"
 import { ALL, mockApi, ok, posts, renderApp, withFeatures, type Overrides } from "@/test/helpers"
 
 // APP-7a: the Tools screen and the Sources controls. Each control sends the exact router line
@@ -76,16 +76,16 @@ describe("the Tools screen", () => {
     renderApp("#/more")
     fireEvent.click(await screen.findByRole("link", { name: /Advanced/ }))
     await screen.findByRole("heading", { level: 1, name: "Advanced" })
-    const skills = await screen.findByRole("region", { name: "Things John learned to do" })
+    const skills = await screen.findByRole("region", { name: "Skills John can use" })
     expect(within(skills).getByText("Trip preps")).toBeInTheDocument()
     expect(within(skills).getByText("Bill reminders")).toBeInTheDocument()
-    for (const name of ["Routines John repeats", "Web sites John may read", "Other programs"]) expect(section(name)).toBeInTheDocument()
+    for (const name of ["Routines John learned from you", "Trusted sites for web answers", "Other programs"]) expect(section(name)).toBeInTheDocument()
   })
 
   test("skills: one labelled switch per row shows the state; off sends disable, on sends enable", async () => {
     const { calls } = api()
     await tools()
-    const skills = section("Things John learned to do")
+    const skills = section("Skills John can use")
     // No "On" chip next to a "Turn off" button: one switch, named by the skill, says it.
     expect(within(skills).queryByRole("button", { name: /^Turn o(n|ff)$/ })).toBeNull()
     expect(within(skills).queryByText("On")).toBeNull()
@@ -108,7 +108,7 @@ describe("the Tools screen", () => {
   ] as const)("the learning switch reads the stored policy from /memory: %s", async (learning, checked, disabled) => {
     api({ "/memory": ok({ ...memory, learning }) })
     await tools()
-    const sw = within(section("Things John learned to do")).getByRole("switch", { name: "Learn new routines" })
+    const sw = within(section("Skills John can use")).getByRole("switch", { name: "Learn new routines" })
     expect(sw).toHaveAttribute("aria-checked", checked)
     if (disabled) {
       expect(sw).toBeDisabled()
@@ -119,7 +119,7 @@ describe("the Tools screen", () => {
   test("learning is one switch: it starts on, turning it off runs and moves it, turning it on again is held", async () => {
     const { calls } = api()
     await tools()
-    const skills = section("Things John learned to do")
+    const skills = section("Skills John can use")
     expect(within(skills).queryByRole("button", { name: /learning/i })).toBeNull()
     const learning = within(skills).getByRole("switch", { name: "Learn new routines" })
     expect(learning).toHaveAccessibleDescription(/John drafts and tests new routines/)
@@ -132,7 +132,7 @@ describe("the Tools screen", () => {
   test("a held learning change keeps the switch where it was and shows the code card", async () => {
     const { calls } = api({ "POST /chat/messages": ok(answers.held) })
     await tools()
-    const skills = section("Things John learned to do")
+    const skills = section("Skills John can use")
     const learning = within(skills).getByRole("switch", { name: "Learn new routines" })
     await go(learning, calls)
     expect(await within(skills).findByTestId("confirmation-card")).toBeInTheDocument()
@@ -140,12 +140,15 @@ describe("the Tools screen", () => {
   })
 
   test("a held skill change shows the confirmation card and nothing is decided by the click", async () => {
-    const { calls } = api({ "POST /chat/messages": ok(answers.held) })
+    // AUDIT6 B8: the fixture's held card is the skill change that was asked for, not a site.
+    const { calls } = mockApi({ ...ON, "POST /chat/messages": (call) => ok(toolAnswer((call.body as { text: string }).text)), "/confirmations": () => ok({ ...confirmations, items: [...confirmations.items, ...toolHeld] }) })
     await tools()
-    const bills = within(section("Things John learned to do")).getByRole("switch", { name: "Bill reminders" })
+    const bills = within(section("Skills John can use")).getByRole("switch", { name: "Bill reminders" })
     fireEvent.click(bills)
-    const card = await within(section("Things John learned to do")).findByTestId("confirmation-card")
-    expect(within(card).getByText("docs.example.org")).toBeInTheDocument()
+    const card = await within(section("Skills John can use")).findByTestId("confirmation-card")
+    expect(card).toHaveTextContent("Turn on the skill")
+    expect(within(card).getByText("bill-reminders")).toBeInTheDocument()
+    expect(card).not.toHaveTextContent("trusted sites")
     expect(posts(calls)).toHaveLength(1)
     expect(bills).toHaveAttribute("aria-checked", "false")
   })
@@ -153,7 +156,7 @@ describe("the Tools screen", () => {
   test("routines: one Show button, and the archived checkbox adds the archived ones", async () => {
     const { calls } = api()
     await tools()
-    const workflows = section("Routines John repeats")
+    const workflows = section("Routines John learned from you")
     await go(within(workflows).getByRole("button", { name: "Show my routines" }), calls)
     fireEvent.click(within(workflows).getByRole("checkbox", { name: "Include archived routines" }))
     await go(within(workflows).getByRole("button", { name: "Show my routines" }), calls)
@@ -164,7 +167,7 @@ describe("the Tools screen", () => {
     const reply = "Workflows John learned:\nweekly-digest"
     const { calls } = api({ "POST /chat/messages": ok({ ...answers.command, reply }) })
     await tools()
-    const workflows = section("Routines John repeats")
+    const workflows = section("Routines John learned from you")
     await go(within(workflows).getByRole("button", { name: "Show my routines" }), calls)
     await waitFor(() => expect(within(workflows).getByRole("status")).toHaveTextContent("weekly-digest"))
     const name = within(workflows).getByLabelText(/Routine name/)
@@ -183,10 +186,62 @@ describe("the Tools screen", () => {
     ])
   })
 
+  const ROUTINES = [
+    "Workflows · routines John AI learned from what you asked",
+    "",
+    "✓ 2 learned, 1 on.",
+    "",
+    "  weekly-digest · reads · active · last used 3 Dec · 4 uses",
+    "  book-gym · changes · off · pinned · last used never · 0 uses",
+    "",
+    "/workflows <name> shows one; /workflows off|on|delete|pin|unpin <name> changes it.",
+  ].join("\n")
+
+  test("AUDIT6 B3: the routine list is rows in words, each with its own Turn on/off, Pin and Delete", async () => {
+    const { calls } = api({ "POST /chat/messages": ok({ ...answers.command, reply: ROUTINES }) })
+    await tools()
+    const workflows = section("Routines John learned from you")
+    await go(within(workflows).getByRole("button", { name: "Show my routines" }), calls)
+    const rows = await within(workflows).findAllByRole("listitem")
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent("Weekly digest")
+    expect(rows[0]).toHaveTextContent("On")
+    expect(rows[1]).toHaveTextContent("Book gym")
+    expect(rows[1]).toHaveTextContent("Pinned")
+    expect(within(workflows).queryByText(/weekly-digest · reads/)).toBeNull()
+    expect(within(workflows).queryByLabelText(/Routine name/)).toBeNull()
+    await go(within(workflows).getByRole("button", { name: "Turn off Weekly digest" }), calls)
+    await go(within(workflows).getByRole("button", { name: "Turn on Book gym" }), calls)
+    await go(within(workflows).getByRole("button", { name: "Pin Weekly digest" }), calls)
+    expect(within(workflows).queryByRole("button", { name: "Pin Book gym" })).toBeNull()
+    fireEvent.click(within(workflows).getByRole("button", { name: "Delete Book gym" }))
+    await go(within(workflows).getByRole("button", { name: "Yes, delete it" }), calls)
+    expect(text(calls).filter((l) => l !== "/workflows")).toEqual([
+      "/workflows off weekly-digest",
+      "/workflows on book-gym",
+      "/workflows pin weekly-digest",
+      "/workflows delete book-gym",
+    ])
+  })
+
+  test("AUDIT6 B3: a line that is not the router's row shape is not read as a routine", () => {
+    expect(parseWorkflowRows("  weekly-digest\n  two words · reads · active · 1 uses\n  x · reads · active")).toEqual([])
+  })
+
+  test("AUDIT6 B3: the sites and programs buttons say why they are off", async () => {
+    api()
+    await tools()
+    for (const name of ["Trusted sites for web answers", "Other programs"]) {
+      expect(within(section(name)).getAllByText("Fill in the field above to use these buttons.").length).toBeGreaterThan(0)
+    }
+    type(within(section("Other programs")).getByLabelText(/Program/), "notes-demo")
+    expect(within(section("Other programs")).queryByText("Fill in the field above to use these buttons.")).toBeNull()
+  })
+
   test("a delete that is cancelled, or whose name changed, sends nothing", async () => {
     const { calls } = api()
     await tools()
-    const workflows = section("Routines John repeats")
+    const workflows = section("Routines John learned from you")
     type(within(workflows).getByLabelText(/Routine name/), "old-trip")
     fireEvent.click(within(workflows).getByRole("button", { name: "Delete" }))
     fireEvent.click(within(workflows).getByRole("button", { name: "Cancel" }))
@@ -197,7 +252,7 @@ describe("the Tools screen", () => {
   test("sites: add sends the exact line and shows the proposal card; remove and refresh send theirs", async () => {
     const { calls } = api({ "POST /chat/messages": ok(answers.held) })
     await tools()
-    const sites = section("Web sites John may read")
+    const sites = section("Trusted sites for web answers")
     type(within(sites).getByLabelText("Address"), "https://docs.example.org")
     type(within(sites).getByLabelText(/Pages/), "/guides /api")
     await go(within(sites).getByRole("button", { name: "Add" }), calls)
@@ -219,7 +274,7 @@ describe("the Tools screen", () => {
   test("a path that does not start with / keeps Add off", async () => {
     const { calls } = api()
     await tools()
-    const sites = section("Web sites John may read")
+    const sites = section("Trusted sites for web answers")
     type(within(sites).getByLabelText("Address"), "https://docs.example.org")
     type(within(sites).getByLabelText(/Pages/), "guides")
     expect(within(sites).getByRole("button", { name: "Add" })).toBeDisabled()
@@ -320,6 +375,14 @@ describe("the Sources controls", () => {
       "/sources exclude-sender @news.example.com",
       "/sources include-sender @news.example.com",
     ])
+  })
+
+  test("AUDIT6 B2: a tool line answers inline only, with no toast", async () => {
+    const { calls } = api({ "POST /chat/messages": ok({ ...answers.command, reply: "No senders are excluded." }) })
+    const controls = await sources()
+    await go(within(controls).getByRole("button", { name: "Show excluded senders" }), calls)
+    expect(await within(controls).findByText("No senders are excluded.")).toBeInTheDocument()
+    expect(document.querySelector(".hy-toast")).toBeNull()
   })
 
   test("with the commands route waiting there are no controls to press", async () => {

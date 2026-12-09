@@ -159,8 +159,9 @@ describe("a held change's code is bound to its digest", () => {
     await waitFor(() => expect(within(screen.getByTestId("confirmation-card")).queryByTestId("app-code")).toBeNull())
     const again = screen.getByTestId("confirmation-card")
     expect(within(again).getByRole("button", { name: "Get a code" })).toBeInTheDocument()
-    fireEvent.click(within(again).getByRole("button", { name: "Yes" }))
-    expect(within(again).getByRole("alert")).toHaveTextContent("Get a code first")
+    // AUDIT6 B6: Yes is off until a code is typed, and says why.
+    expect(within(again).getByRole("button", { name: "Yes" })).toBeDisabled()
+    expect(within(again).getByText(/Get a code first/)).toBeInTheDocument()
     expect(posts(calls).filter((c) => c.path === "/confirmations/cnf_code01")).toEqual([])
   })
 })

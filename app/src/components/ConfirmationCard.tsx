@@ -38,7 +38,6 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
   const [problem, setProblem] = useState<string | null>(null)
   const [done, setDone] = useState<{ text: string; yes: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [nudge, setNudge] = useState(false)
   const hintId = useId()
   const problemId = useId()
   const previewId = useId()
@@ -81,7 +80,6 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
       try {
         setIssued({ answer: await confirmationCode(item.id, item.digest), digest: item.digest })
         setTyped("")
-        setNudge(false)
       } catch (error) {
         fail(error)
       }
@@ -98,7 +96,7 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
 
   // Yes is never a silent grey: without the whole code it says what is missing, and sends nothing.
   const missing = !byCode ? null : live === null ? t("codeGetFirst") : typed.length < 6 ? t("codeNeedAll") : null
-  const yes = () => (missing === null ? void reply("yes") : setNudge(true))
+  const yes = () => void reply("yes")
   return (
     <article className="jc-decision" data-kind="held" data-testid="confirmation-card" aria-labelledby={previewId}>
       <div className="jc-decision__head">
@@ -139,13 +137,12 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
               typed={typed}
               onTyped={(value) => {
                 setTyped(value)
-                setNudge(false)
-                setProblem(null)
+                        setProblem(null)
               }}
               onGet={() => void getCode()}
               disabled={false}
               busy={busy}
-              describedBy={[nudge && missing ? hintId : "", problem ? problemId : ""].join(" ").trim() || undefined}
+              describedBy={[missing ? hintId : "", problem ? problemId : ""].join(" ").trim() || undefined}
               invalid={problem !== null}
             />
           ) : null}
@@ -153,8 +150,8 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
             <button
               type="button"
               className={phone ? `${kit.btn.primary} min-w-20 flex-1` : "hy-btn hy-btn--primary min-h-12 min-w-20 lg:min-h-10"}
-              disabled={busy}
-              aria-describedby={nudge && missing ? `${previewId} ${hintId}` : previewId}
+              disabled={busy || missing !== null}
+              aria-describedby={missing ? `${previewId} ${hintId}` : previewId}
               onClick={yes}
             >
               {t("yes")}
@@ -163,8 +160,8 @@ export function ConfirmationCard({ item }: { item: ConfirmationItem }) {
               {t("no")}
             </button>
           </div>
-          {nudge && missing ? (
-            <p className="hy-secondary text-warning" id={hintId} role="alert">
+          {missing ? (
+            <p className="hy-secondary text-warning" id={hintId}>
               {missing}
             </p>
           ) : null}

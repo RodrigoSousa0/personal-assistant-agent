@@ -3,6 +3,7 @@
 // after a few polls; confirmed routes add an item to the held list that `/confirmations` serves,
 // and its Yes applies the change here, so the screens can be walked end to end.
 import type { ConfirmationItem, PreviewPart } from "../types"
+import { resetToolHeld } from "./tools"
 
 interface Routed {
   status: number
@@ -88,6 +89,7 @@ export function resetSetupFixtures(): void {
   jobs = new Map()
   effects.clear()
   setupHeld.length = 0
+  resetToolHeld()
   state = initial()
 }
 
@@ -320,6 +322,10 @@ export function setupRoute(method: string, path: string, body: unknown): Routed 
   const disconnect = /^\/sources\/([^/]+)\/disconnect$/.exec(route)
   if (disconnect) {
     const name = decodeURIComponent(disconnect[1] ?? "")
+    // The server accepts only these keys (setup.py DISCONNECTABLE) and answers 404 to anything else.
+    if (!["gmail", "calendar", "whatsapp"].includes(name)) {
+      return { status: 404, body: { schema: 1, error: { category: "not_found", message: "" } } }
+    }
     return hold([
       fixed("Disconnect "),
       owner(name),

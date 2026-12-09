@@ -10,6 +10,22 @@ import { formatInstant } from "@/lib/format"
 import { Qr } from "../Devices"
 import { asError, Done, HeldCard, JobFailed, Panel, Problem, SetupPage, setupHref, useJob, useOnce } from "./common"
 
+/** The keys the server's disconnect accepts (setup.py DISCONNECTABLE); the /sources list names more. */
+const DISCONNECT_KEYS: Record<string, string> = { gmail: "gmail", calendar: "calendar", "google calendar": "calendar", whatsapp: "whatsapp" }
+
+/** Display name for the owner, key for the request. */
+function disconnectChoices(names: string[]): { key: string; label: string }[] {
+  const seen = new Set<string>()
+  const out: { key: string; label: string }[] = []
+  for (const label of names) {
+    const key = DISCONNECT_KEYS[label.trim().toLowerCase()]
+    if (key === undefined || seen.has(key)) continue
+    seen.add(key)
+    out.push({ key, label })
+  }
+  return out
+}
+
 /** Connect Gmail and Calendar: the client file, the consent in this computer's browser, recheck
  * and disconnect. */
 export function GoogleSetup() {
@@ -29,8 +45,8 @@ export function GoogleSetup() {
   const [heldError, setHeldError] = useState<ApiError | null>(null)
   const importing = useOnce()
   const disconnecting = useOnce()
-  const names = sources.data?.sources.map((s) => s.name) ?? []
-  const chosen = target || names[0] || ""
+  const choices = disconnectChoices(sources.data?.sources.map((s) => s.name) ?? [])
+  const chosen = target || choices[0]?.key || ""
 
   const importClient = (event: FormEvent) => {
     event.preventDefault()
@@ -47,10 +63,10 @@ export function GoogleSetup() {
   const disconnect = () =>
     disconnecting.run(async () => {
       setHeldError(null)
-      const name = chosen
       const signin = removeSignin
+      const name = choices.find((c) => c.key === chosen)?.label ?? chosen
       try {
-        setHeld({ id: (await setup.disconnect(name, signin)).confirmation_id, name, signin })
+        setHeld({ id: (await setup.disconnect(chosen, signin)).confirmation_id, name, signin })
       } catch (error) {
         setHeldError(asError(error))
       }
@@ -109,7 +125,7 @@ export function GoogleSetup() {
         <JobFailed job={recheck.job} />
         <Problem error={recheck.error} />
       </Panel>
-      {names.length > 0 ? (
+      {choices.length > 0 ? (
         <Panel label={t("setupDisconnect")}>
           <p className="hy-title">{t("setupDisconnect")}</p>
           <div className="hy-field">
@@ -117,9 +133,9 @@ export function GoogleSetup() {
               {t("setupDisconnectWhich")}
             </label>
             <select id={`${pathId}-src`} className="hy-input w-full max-w-sm" value={chosen} onChange={(event) => setTarget(event.target.value)}>
-              {names.map((name) => (
-                <option key={name} value={name}>
-                  {name}
+              {choices.map((c) => (
+                <option key={c.key} value={c.key}>
+                  {c.label}
                 </option>
               ))}
             </select>

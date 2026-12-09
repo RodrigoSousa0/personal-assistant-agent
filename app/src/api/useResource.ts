@@ -11,7 +11,8 @@ export interface Resource<T> {
   error: ApiError | null
   /** True when an earlier answer is shown and the latest refresh failed. */
   partial: boolean
-  retry: () => void
+  /** Re-reads now; settles when that read has answered (or failed). */
+  retry: () => Promise<void>
 }
 
 interface Held<T> {
@@ -73,7 +74,7 @@ export function useResource<T>(path: string | null, pollMs: number | null = POLL
     // A newer ticket makes the open read's answer stale; clearing the flag lets the new read start.
     alive.current += 1
     inflight.current = null
-    void load()
+    return load()
   }, [load])
 
   useEffect(() => {

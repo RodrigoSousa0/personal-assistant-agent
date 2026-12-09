@@ -1,6 +1,6 @@
 import { useId, useState } from "react"
 import type { Memory } from "@/api/types"
-import { toolLine, tryLine } from "@/api/toolLines"
+import { parseWorkflowRows, toolLine, tryLine, type WorkflowRow } from "@/api/toolLines"
 import { Switch } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { useLayout } from "@/lib/layout"
@@ -92,13 +92,103 @@ export function SkillsSection({ skills, learning }: { skills: Memory["skills"]; 
   )
 }
 
+const routineStates: Record<string, Parameters<ReturnType<typeof useI18n>["t"]>[0]> = {
+  active: "tcRoutineOn",
+  off: "tcRoutineOff",
+  checked: "tcRoutineChecked",
+  draft: "tcRoutineDraft",
+  stale: "tcRoutineStale",
+  archived: "tcRoutineArchived",
+}
+
+/** One learned routine: its name in words, what it is, and its own buttons (the same lines the form sends). */
+function RoutineRow(props: { row: WorkflowRow; disabled: boolean; send: (line: string) => void }) {
+  const { t } = useI18n()
+  const btn = useToolBtn()
+  const phone = useLayout() === "phone"
+  const [asking, setAsking] = useState(false)
+  const { row } = props
+  const label = skillName(row.name)
+  const on = row.state === "active"
+  const named = (action: string) => t("tcRoutineAction", { action, name: label })
+  const state = routineStates[row.state]
+  const meta = [
+    state ? t(state) : row.state,
+    row.pinned ? t("tcRoutinePinned") : null,
+    row.effect === "changes" ? t("tcRoutineChanges") : t("tcRoutineReads"),
+    t("tcRoutineUses", { n: row.uses }),
+  ].filter(Boolean)
+  return (
+    <li className={phone ? "flex flex-col gap-2 py-3" : "hy-list__row flex-col items-start gap-2"}>
+      <div className="min-w-0">
+        <p className={phone ? "text-[16px] leading-[22px] text-kit-fg" : "text-sm text-ink"}>{label}</p>
+        <p className={phone ? "text-[14px] text-kit-muted-fg" : "hy-meta"}>{meta.join(" · ")}</p>
+      </div>
+      <div className="hy-row gap-2">
+        <button type="button" className={btn} aria-label={named(on ? t("tcTurnOff") : t("tcTurnOn"))} disabled={props.disabled} onClick={() => props.send(toolLine.workflow(on ? "off" : "on", row.name))}>
+          {on ? t("tcTurnOff") : t("tcTurnOn")}
+        </button>
+        {row.pinned ? null : (
+          <button type="button" className={btn} aria-label={named(t("tcPin"))} disabled={props.disabled} onClick={() => props.send(toolLine.workflow("pin", row.name))}>
+            {t("tcPin")}
+          </button>
+        )}
+        <button type="button" className={btn} aria-label={named(t("tcDelete"))} disabled={props.disabled} onClick={() => setAsking(true)}>
+          {t("tcDelete")}
+        </button>
+      </div>
+      {asking ? (
+        <p className="hy-banner hy-banner--warning w-auto" role="alert">
+          <span className="hy-banner__body">{t("tcDeleteWorkflowAsk")}</span>
+          <button
+            type="button"
+            className={`${btn} hy-btn--danger`}
+            disabled={props.disabled}
+            onClick={() => {
+              setAsking(false)
+              props.send(toolLine.workflow("delete", row.name))
+            }}
+          >
+            {t("tcDeleteYes")}
+          </button>
+          <button type="button" className={btn} onClick={() => setAsking(false)}>
+            {t("cancel")}
+          </button>
+        </p>
+      ) : null}
+    </li>
+  )
+}
+
 export function WorkflowsSection() {
   const btn = useToolBtn()
   const { t } = useI18n()
   const line = useToolLine()
   const archivedId = useId()
   const [archived, setArchived] = useState(false)
+  // Rows exist once a list reply parsed; until then (and when it does not parse) the typed form stays.
+  const [rows, setRows] = useState<WorkflowRow[] | null>(null)
+  const [note, setNote] = useState<string | null>(null)
   const phone = useLayout() === "phone"
+  const list = async () => {
+    const answer = await line.send(toolLine.workflows(archived))
+    if (answer?.kind !== "command") return
+    const parsed = parseWorkflowRows(answer.reply)
+    setRows(parsed.length > 0 ? parsed : null)
+    setNote(null)
+  }
+  const change = async (command: string) => {
+    const answer = await line.send(command)
+    if (answer?.kind !== "command") return
+    // The list is read again so the row shows what the router now says; the change's own reply stays.
+    const reply = answer.reply
+    const again = await line.send(toolLine.workflows(archived))
+    if (again?.kind === "command") {
+      const parsed = parseWorkflowRows(again.reply)
+      setRows(parsed.length > 0 ? parsed : null)
+    }
+    setNote(reply)
+  }
   if (line.lan || line.waiting) {
     return (
       <ToolSection id="tools-workflows" title={t("tcWorkflows")} hint={t("tcWorkflowsHint")}>
@@ -109,7 +199,7 @@ export function WorkflowsSection() {
   return (
     <ToolSection id="tools-workflows" title={t("tcWorkflows")} hint={t("tcWorkflowsHint")}>
       <div className="hy-row items-center gap-3">
-        <button type="button" className={btn} disabled={line.off} onClick={() => void line.send(toolLine.workflows(archived))}>
+        <button type="button" className={btn} disabled={line.off} onClick={() => void list()}>
           {t("tcShowWorkflows")}
         </button>
         <label className={phone ? "inline-flex min-h-11 cursor-pointer items-center gap-2 text-[16px] text-kit-fg" : "hy-secondary inline-flex min-h-12 cursor-pointer items-center gap-2 lg:min-h-8"} htmlFor={archivedId}>
@@ -117,8 +207,19 @@ export function WorkflowsSection() {
           {t("tcShowArchived")}
         </label>
       </div>
-      <ReplyText text={line.reply} />
-      <ToolForm
+      {rows ? (
+        <>
+          <ul className={phone ? "divide-y divide-kit-border" : "hy-list"} aria-label={t("tcRoutinesList")}>
+            {rows.map((row) => (
+              <RoutineRow key={row.name} row={row} disabled={line.off} send={(l) => void change(l)} />
+            ))}
+          </ul>
+          <ReplyText text={note} />
+        </>
+      ) : (
+        <ReplyText text={line.reply} />
+      )}
+      {rows ? null : <ToolForm
         legend={t("tcWorkflows")}
         fields={[{ label: t("tcWorkflowName"), hint: t("tcNameHint") }]}
         disabled={line.off}
@@ -134,7 +235,7 @@ export function WorkflowsSection() {
             confirmLabel: t("tcDeleteYes"),
           },
         ]}
-      />
+      />}
       <HeldCard id={line.heldId} />
     </ToolSection>
   )
