@@ -76,7 +76,7 @@ from pa.channel.status import (
     stored_event_identity,
 )
 from pa.channel.task_refs import task_ref_start
-from pa.cli.voice import source_name
+from pa.cli.voice import COMPONENT_LABELS, source_name
 from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE
 from pa.core.ids import ConnectionId, EntityId, EventId, JobId, new_id
@@ -1381,6 +1381,30 @@ def _apply_correction(
     )
 
 
+# The supervisor's standing notes that name an internal part, in the owner's words.
+_NOTE_WORDS = {
+    "not configured": "not set up",
+    "waiting for the owner channel": "waits for Telegram",
+}
+_CHAT_COMPONENTS = {**COMPONENT_LABELS, "owner_channel": "Telegram"}
+
+
+def _owner_words(line: str) -> str:
+    """`owner_channel: not configured` becomes `Telegram: not set up`, `sync:gmail:1: failing
+    (...)` becomes `Gmail: failing (...)`. The supervisor writes these lines itself, so their
+    structure is known; a name it does not know stays as written."""
+    name, sep, rest = line.partition(": ")
+    if not sep:
+        return line
+    if name.startswith("sync:") and name.count(":") == 2:
+        label = source_name(name.split(":")[1])
+    else:
+        label = _CHAT_COMPONENTS.get(name)
+    if label is None:
+        return line
+    return f"{label}: {_NOTE_WORDS.get(rest, rest)}"
+
+
 def _runtime_lines(view: RuntimeView) -> list[str]:
     """What `pa run` is doing, from its status file, believed only while it holds the instance
     lock (D3.14). A stale file is said to be stale and its health lines are left out: they
@@ -1397,7 +1421,7 @@ def _runtime_lines(view: RuntimeView) -> list[str]:
     head = "Runtime: running" + (f", {failing} failing" if failing else "")
     shown = ordered[:MAX_RUNTIME_ISSUES]
     hidden = len(ordered) - len(shown)
-    out = [head, *(f"! {clean_line(line, 120)}" for line in shown)]
+    out = [head, *(f"! {clean_line(_owner_words(line), 120)}" for line in shown)]
     if hidden:
         out[-1] += f" (+{hidden} more)"
     return out

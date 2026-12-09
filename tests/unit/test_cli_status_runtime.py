@@ -451,3 +451,20 @@ def test_the_closed_suggestions_note_is_an_info_row_catalogued_in_both_languages
     assert row.kind == "info" and row.detail == "Closed 4 unanswered suggestions"
     assert closed_text(4, "pt") == "Fechei 4 sugestões sem resposta"
     assert problems_of(inputs) == problems_of(with_lines())
+
+
+def test_the_chat_status_names_parts_in_the_owners_words() -> None:
+    """The app's Chat showed `owner_channel: not configured` and `prepare: waiting for the owner
+    channel` (personal-mode run without Telegram). The chat's `/status` names them as
+    `john status` does, and a source by its provider's name."""
+    from pa.channel.commands import _runtime_lines  # pyright: ignore[reportPrivateUsage]
+
+    notes = ("owner_channel: not configured", "prepare: waiting for the owner channel")
+    failing = ("sync:gmail:1: failing (permission_denied x2, never ok)",)
+    text = "\n".join(
+        _runtime_lines(replace(RUNNING, lines=notes))
+        + _runtime_lines(replace(RUNNING, lines=failing))
+    )
+    assert "Telegram: not set up" in text and "Preparing next steps: waits for Telegram" in text
+    assert "Gmail: failing (permission_denied x2, never ok)" in text
+    assert "owner_channel" not in text and "sync:gmail" not in text and "owner channel" not in text

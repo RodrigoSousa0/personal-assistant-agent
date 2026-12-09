@@ -792,9 +792,9 @@ def test_status_shows_runtime_health_while_the_instance_lock_is_held(
 
     lines = reply.splitlines()
     assert lines[0] == "Status \u00b7 running"
-    assert any(
-        line.startswith("\u26a0\ufe0f sync:gmail:1: failing (rate_limited x1") for line in lines
-    ), reply
+    assert any(line.startswith("\u26a0\ufe0f Gmail: failing (rate_limited x1") for line in lines), (
+        reply
+    )
     assert len(lines) <= 12
 
 

@@ -87,6 +87,18 @@ def number_duplicates(names: list[str]) -> list[str]:
     return out
 
 
+# The supervisor's component names in the owner's words (`john status` and the chat's `/status`).
+COMPONENT_LABELS = {
+    "triage": "Reading new messages",
+    "ask": "Answering questions",
+    "ask_delivery": "Sending answers",
+    "outbox": "Sending reminders",
+    "prepare": "Preparing next steps",
+    "backup": "Backups",
+    "prune": "Clean-up",
+    "sync": "Finding sources",
+}
+
 # Names the owner can type for `/pause` and `/resume` besides a connection ID.
 SOURCE_ALIASES = {
     "gmail": "gmail",

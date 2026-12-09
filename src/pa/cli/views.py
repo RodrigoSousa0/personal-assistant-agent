@@ -1248,16 +1248,7 @@ _NOT_READY = "not ready: "
 # Components of `RuntimeHealth` that get a row of their own when they fail. The others have a
 # row elsewhere (`owner_channel` is the Telegram row, `index_missing_personal` the Model block)
 # or are standing notes, not faults.
-_COMPONENT_LABELS = {
-    "triage": "Reading new messages",
-    "ask": "Answering questions",
-    "ask_delivery": "Sending answers",
-    "outbox": "Sending reminders",
-    "prepare": "Preparing next steps",
-    "backup": "Backups",
-    "prune": "Clean-up",
-    "sync": "Finding sources",
-}
+_COMPONENT_LABELS = voice.COMPONENT_LABELS
 
 
 def _health_item(line: str) -> tuple[str, bool, str] | None:
