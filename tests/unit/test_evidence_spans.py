@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from pa.appserver.views import distinct_spans
+from pa.core.ids import EventId
 from pa.core.models import EvidenceRef
 
 AT = datetime(2026, 10, 6, 18, 30, tzinfo=UTC)
@@ -14,7 +15,7 @@ AT = datetime(2026, 10, 6, 18, 30, tzinfo=UTC)
 
 def ref(event: str, start: int, end: int, revision: str = "r1") -> EvidenceRef:
     return EvidenceRef(
-        source_event_id=event,
+        source_event_id=EventId(event),
         revision=revision,
         provider_id="p",
         span_start=start,
