@@ -277,7 +277,7 @@ async def test_a_name_lookup_that_fails_keeps_the_bridge_reading(tmp_path: Path)
 
     bridge, _ = names_bridge(tmp_path, Broken())
     await bridge.start()  # must not raise, and must not carry the text anywhere
-    assert bridge.is_connected
+    assert await bridge.is_connected()
     await bridge.stop()
     bridge.close()
 

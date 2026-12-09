@@ -56,6 +56,7 @@ import hashlib
 import hmac
 import importlib
 import importlib.metadata
+import inspect
 import json
 import logging
 import math
@@ -1088,9 +1089,15 @@ class ReadOnlyClient:
         """The contact store of the session: saved and push names (read-only lookup)."""
         return await self._client.contact.get_all_contacts()
 
-    @property
-    def is_connected(self) -> bool:
-        return bool(self._client.is_connected)
+    async def is_connected(self) -> bool:
+        """neonize's async client answers with an awaitable (its Go call runs on a worker thread),
+        which is always truthy if read as a bool; await it when it is one."""
+        value = self._client.is_connected
+        if callable(value):  # a method in some releases, a property in others
+            value = value()
+        if inspect.isawaitable(value):
+            value = await value
+        return bool(value)
 
 
 _LINK_LOST = frozenset({"logged_out", "stream_replaced", "not_paired"})
@@ -1244,9 +1251,8 @@ class NeonizeBridge:
     def epoch(self) -> str:
         return self._log.epoch
 
-    @property
-    def is_connected(self) -> bool:
-        return self._connected and self._client.is_connected
+    async def is_connected(self) -> bool:
+        return self._connected and await self._client.is_connected()
 
     @property
     def self_chat_seen(self) -> bool:
@@ -1286,7 +1292,7 @@ class NeonizeBridge:
         if self._failure in _LINK_LOST:
             # The library does not recover from these: say so, every time, instead of retrying.
             raise BridgeLoggedOut
-        if not self.is_connected:
+        if not await self.is_connected():
             raise BridgeDisconnected
         # SQLite on a worker thread, so a large page never stalls the event loop (r8 N3).
         return await asyncio.to_thread(self._log.read, after_seq, limit)

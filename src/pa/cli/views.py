@@ -653,6 +653,9 @@ class TelegramInfo:
     # The detail of any other failing `owner_channel` line the supervisor wrote (a failed open, a
     # network error): a category or class name and a fixed, secret-free sentence, never content.
     channel_problem: str | None = None
+    # Paired, as shown by a recent poll rather than by the keyring (the app never reads the
+    # keyring on its idle poll): the account itself is then unknown here.
+    paired_by_poll: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -692,6 +695,9 @@ class StatusInputs:
     hosted: bool = False
     claude_model: str = ""
     hosted_key: bool | None = None
+    # False where the caller did not look at the keyring (the app's idle poll): the key is then
+    # unknown here, which is not a failure.
+    hosted_key_checked: bool = True
     hosted_problem: str | None = None
     usage: MonthSummary | None = None
     # The published development numbers (H6-c): read from package data, never from a model.
@@ -863,6 +869,15 @@ def _hosted_rows(i: StatusInputs) -> list[VRow]:
             ("`john onboard claude`",),
             area="model",
             code="hosted_no_key",
+        )
+    elif i.hosted_key is None and not i.hosted_key_checked:
+        main = VRow(
+            Marker.SKIPPED,
+            label,
+            f"{i.claude_model}; the key is not checked here",
+            kind="info",
+            area="model",
+            code="hosted_key_unchecked",
         )
     elif i.hosted_key is None:
         main = VRow(
@@ -1189,7 +1204,7 @@ def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
             area="telegram",
             code="poll_conflict",
         )
-    if info.user_id is None:
+    if info.user_id is None and not info.paired_by_poll:
         return VRow(
             Marker.ATTENTION,
             bot,
@@ -1207,6 +1222,7 @@ def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
             area="telegram",
             code="channel_failing",
         )
+    who = "paired" if info.user_id is None else f"paired with {mask(info.user_id)}"
     if i.runtime.running:
         # The poller stamps the file after every long poll, so a silent minute or two is normal
         # and several are not: a channel that never opened, or a task that died, looks like this.
@@ -1223,7 +1239,7 @@ def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
             return VRow(
                 Marker.ATTENTION,
                 bot,
-                f"paired with {mask(info.user_id)}, last poll {fmt_ago(info.last_poll_at, i.now)}",
+                f"{who}, last poll {fmt_ago(info.last_poll_at, i.now)}",
                 ("`john telegram status`",),
                 detail_compact=f"last poll {fmt_ago(info.last_poll_at, i.now)}",
                 area="telegram",
@@ -1232,9 +1248,7 @@ def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
     poll = ""
     if info.last_poll_at is not None:
         poll = f", last poll {fmt_ago(info.last_poll_at, i.now)}"
-    return VRow(
-        Marker.DONE, bot, f"paired with {mask(info.user_id)}{poll}", area="telegram", code="ok"
-    )
+    return VRow(Marker.DONE, bot, f"{who}{poll}", area="telegram", code="ok")
 
 
 # --- the supervisor's own health lines ---------------------------------------------------------
@@ -1700,7 +1714,6 @@ def gather_telegram_info(
     data_dir: Path, secrets: SecretStore | None, health_lines: Sequence[str]
 ) -> TelegramInfo:
     """Is a token stored, who is paired, when did the bot last poll. Never the token itself."""
-    files = TelegramFiles(data_dir)
     configured, user_id = False, None
     if secrets is not None:
         try:
@@ -1709,6 +1722,21 @@ def gather_telegram_info(
             user_id = None if binding is None else binding.user_id
         except PaError:
             configured = False
+    return _telegram_info(TelegramFiles(data_dir), configured, user_id, health_lines)
+
+
+def gather_app_telegram_info(data_dir: Path, health_lines: Sequence[str]) -> TelegramInfo:
+    """The same, for the app's idle poll, without the keyring: a poll stamp or a bot name on disk
+    proves a token was stored, and a poll proves the pairing. The account is not known here."""
+    files = TelegramFiles(data_dir)
+    info = _telegram_info(files, False, None, health_lines)
+    seen = info.last_poll_at is not None
+    return replace(info, configured=seen or info.bot_username is not None, paired_by_poll=seen)
+
+
+def _telegram_info(
+    files: TelegramFiles, configured: bool, user_id: int | None, health_lines: Sequence[str]
+) -> TelegramInfo:
     polled = files.read_last_poll()
     last_poll: datetime | None = None
     if polled and polled != "unknown":
@@ -1768,6 +1796,7 @@ def gather_status_inputs(
     heartbeat: bool = False,
     web_search: WebSearchState | None = None,
     hosted_key: bool | None = None,
+    hosted_key_checked: bool = True,
 ) -> StatusInputs:
     snapshot: StatusSnapshot = read_status(store, ctx, now)
     obligations = [o for o in ObligationService(store).list_obligations(ctx) if is_open(o.state)]
@@ -1847,6 +1876,7 @@ def gather_status_inputs(
         hosted=hosted,
         claude_model=settings.claude_model if hosted else "",
         hosted_key=hosted_key if hosted else None,
+        hosted_key_checked=hosted_key_checked,
         hosted_problem=hosted_model_problem(settings.claude_model) if hosted else None,
         evidence=load_evidence(),
         usage=month_summary(

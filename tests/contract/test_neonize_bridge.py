@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import importlib
 import inspect
 import json
@@ -205,8 +206,15 @@ class FakeNeonize:
             raise RuntimeError("no identity")
         return SimpleNamespace(JID=jid(ME_NUMBER, device=7), LID=jid(ME_LID, "lid"))
 
+    answers_awaitable = False  # the real async client's shape
+
     @property
-    def is_connected(self) -> bool:
+    def is_connected(self) -> Any:
+        if self.answers_awaitable:
+            return self._answer()
+        return self.up
+
+    async def _answer(self) -> bool:
         return self.up
 
     async def fire(self, event_class: type, event: Any) -> None:
@@ -485,16 +493,30 @@ def test_the_log_has_no_column_that_could_hold_text(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+async def test_a_client_that_answers_with_an_awaitable_reads_as_it_is(tmp_path: Path) -> None:
+    """neonize's async `is_connected` returns an awaitable: read as a bool it was always true, and
+    the awaitable was dropped un-awaited (finding 8, the live test)."""
+    bridge, client = await started(tmp_path)
+    client.answers_awaitable = True
+    assert await bridge.is_connected()
+    client.up = False  # the link dropped without an event
+    assert not await bridge.is_connected()
+    gc.collect()  # an un-awaited coroutine warns when it is collected
+    bridge.close()
+
+
+@pytest.mark.anyio
 async def test_every_connection_event_is_logged_and_tracks_state(tmp_path: Path) -> None:
     bridge, client = await started(tmp_path)
-    assert bridge.is_connected
+    assert await bridge.is_connected()
     await client.fire(EvKeepAliveTimeout, SimpleNamespace())
-    assert bridge.is_connected  # a missed keep-alive is not a disconnect
+    assert await bridge.is_connected()  # a missed keep-alive is not a disconnect
     await client.fire(EvKeepAliveRestored, SimpleNamespace())
     await client.fire(EvDisconnected, SimpleNamespace(status=False))
-    assert not bridge.is_connected
+    assert not await bridge.is_connected()
     await client.fire(EvConnected, SimpleNamespace(status=True))
-    assert bridge.is_connected
+    assert await bridge.is_connected()
     timeline = [kind for kind, _ in bridge.log.summary().connection_timeline]
     assert timeline == [
         LogKind.CONNECTED,
@@ -1713,3 +1735,14 @@ def test_the_pair_command_hands_the_qr_callback_to_the_pairing(
     assert seen["render_qr"] is mine
     assert run_whatsapp_pair_command(tmp_path, other.append, timeout_s=240, linger_s=0) == 0
     assert seen["render_qr"] is bridge_module.render_qr_to_terminal  # the default is kept
+
+
+@pytest.mark.anyio
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+async def test_a_client_whose_is_connected_is_an_async_method_reads_as_it_is() -> None:
+    from pa.connectors.neonize_bridge import ReadOnlyClient
+
+    async def down() -> bool:
+        return False
+
+    assert not await ReadOnlyClient(SimpleNamespace(is_connected=down)).is_connected()

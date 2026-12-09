@@ -194,9 +194,9 @@ describe("the visible proof", () => {
     expect(runsToday(late, now, "Europe/Brussels").runs).toBe(1)
   })
 
-  test("Activity says how many runs ran today and that none left this computer", async () => {
+  test("Activity says how many runs ran today and how many went to Claude and how many stayed here", async () => {
     mockApi()
     renderApp("#/more/agents")
-    expect(await screen.findByTestId("privacy-line")).toHaveTextContent("Today: 3 runs, 0 left this computer")
+    expect(await screen.findByTestId("privacy-line")).toHaveTextContent("Today: 3 runs, 0 sent to Claude, 3 on this computer")
   })
 })

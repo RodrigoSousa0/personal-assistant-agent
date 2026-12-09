@@ -193,18 +193,22 @@ export const ANDROID_APP_URL = "https://github.com/RodrigoSousa0/personal-assist
 function AndroidApp() {
   const { t } = useI18n()
   return (
-    <section className="hy-glass hy-glass--card max-w-3xl" aria-labelledby="android-app-title">
-      <h2 className="hy-title" id="android-app-title">
-        {t("devicesAppTitle")}
-      </h2>
-      <Qr text={ANDROID_APP_URL} label={t("devicesAppQr")} />
-      <a className="hy-meta break-all" href={ANDROID_APP_URL} rel="noreferrer">
-        {ANDROID_APP_URL}
-      </a>
-      <ol className="hy-secondary">
-        <li>{t("devicesAppStep1")}</li>
-        <li>{t("devicesAppStep2")}</li>
-      </ol>
+    <section className="hy-glass hy-glass--card w-full max-w-3xl overflow-clip" aria-labelledby="android-app-title">
+      <div className="jc-panel-head border-b border-line">
+        <h2 className="hy-title" id="android-app-title">
+          {t("devicesAppTitle")}
+        </h2>
+      </div>
+      <div className="hy-stack gap-3 p-4 md:p-5">
+        <Qr text={ANDROID_APP_URL} label={t("devicesAppQr")} />
+        <a className="hy-meta break-all" href={ANDROID_APP_URL} rel="noreferrer">
+          {ANDROID_APP_URL}
+        </a>
+        <ol className="hy-secondary">
+          <li>{t("devicesAppStep1")}</li>
+          <li>{t("devicesAppStep2")}</li>
+        </ol>
+      </div>
     </section>
   )
 }
@@ -212,7 +216,7 @@ function AndroidApp() {
 function Network({ pairing, phones, address }: { pairing: boolean; phones: number; address: string | null }) {
   const { t } = useI18n()
   return (
-    <section className="jc-net max-w-3xl" aria-labelledby="net-title" data-testid="network">
+    <section className="jc-net w-full max-w-3xl" aria-labelledby="net-title" data-testid="network">
       <h2 className="hy-title" id="net-title">
         {t("devicesWhereTitle")}
       </h2>
@@ -350,7 +354,7 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
         }
       >
         {(data) => (
-          <section className={phone ? `${card} overflow-clip` : "hy-glass hy-glass--card max-w-3xl overflow-clip"} aria-label={t("devicesList")}>
+          <section className={phone ? `${card} overflow-clip` : "hy-glass hy-glass--card w-full max-w-3xl overflow-clip"} aria-label={t("devicesList")}>
             <div className={phone ? "flex flex-wrap items-center justify-between gap-2 border-b border-kit-border px-4 py-3" : "jc-panel-head flex flex-wrap items-center justify-between gap-2 border-b border-line"}>
               <p className={phone ? `text-[16px] font-semibold ${strong}` : "hy-title"}>{t("devicesList")}</p>
               {pairing === null ? pairButton : null}

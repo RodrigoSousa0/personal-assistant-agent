@@ -291,6 +291,7 @@ export interface Status {
   runtime: { state: string; last_tick: string | null }
   problems: StatusRow[]
   decisions: StatusRow[]
+  notes?: StatusRow[] // what the app did not check here: neutral, never a problem
   tasks: Record<string, number>
   evidence?: StatusEvidence // always sent since H6-c; optional so older fixtures still type-check
 }

@@ -652,8 +652,17 @@ export const en = {
   devicesFactQr: "Pairs once, with a code shown on this screen",
   devicesFactLocal: "No cloud in between: the phone talks only to this computer",
   devicesFactSigned: "Every change the phone makes is signed by that phone",
-  privacyLine: "Today: {n} runs, {hosted} left this computer",
-  privacyLineOne: "Today: 1 run, {hosted} left this computer",
+  privacyLine: "Today: {n} runs, {hosted} sent to Claude, {local} on this computer",
+  privacyLineOne: "Today: 1 run, {hosted} sent to Claude, {local} on this computer",
+  // APPFIX: the screen errors from the live user test
+  codeHostedKeyUnknown: "The Claude key is not checked on this screen",
+  codeHostedModelRefused: "John cannot use the chosen Claude model",
+  codePollConflict: "Another program is using the same Telegram bot",
+  codeChannelFailing: "The Telegram connection keeps failing",
+  codeUnknown: "Something needs a look on the computer",
+  areaUnknown: "John",
+  chatSources: "Sources ({n})",
+  statusNotes: "Not checked here",
 
   // SF-d: the phone (ideas 12 to 15) and the contract's new fields
   approvedFromPhone: "Approved from this phone · change {code}",
