@@ -304,8 +304,11 @@ def reason(response: Any) -> tuple[int, str]:
 
 
 def wait_job(client: TestClient, job_id: str, *, until: Callable[[dict[str, Any]], bool]) -> Any:
+    # A deadline, not a poll count: the Edge-backed site read took longer than 100 x 50 ms on a
+    # loaded Windows CI runner (run 48281394409), with nothing wrong in the job.
     view: Any = None
-    for _ in range(100):
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
         view = client.get(f"{S}/jobs/{job_id}")
         assert view.status_code == 200, view.text
         if until(view.json()):
