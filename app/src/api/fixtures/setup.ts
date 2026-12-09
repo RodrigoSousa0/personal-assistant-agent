@@ -213,8 +213,10 @@ export function setupRoute(method: string, path: string, body: unknown, linked =
     if (route === "/whatsapp/chats") return ok({ chats: state.chats })
     if (route === "/telegram/pairing") {
       return ok({
-        requests: state.paired ? [] : [{ code: "K7Q2MX", name: "Sample Owner", asked_at: stamp(-3), expires_at: stamp(57) }],
-        paired: state.paired,
+        // The hub says Telegram is done when the demo bundle's sources include it, so this page
+        // must show an owner paired, not "No Telegram account is paired yet".
+        requests: state.paired || linked ? [] : [{ code: "K7Q2MX", name: "Sample Owner", asked_at: stamp(-3), expires_at: stamp(57) }],
+        paired: state.paired ?? (linked ? "Sample Owner" : null),
       })
     }
     if (route === "/settings") return ok(state.settings)

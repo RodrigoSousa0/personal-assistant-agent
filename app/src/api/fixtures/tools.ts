@@ -1,3 +1,4 @@
+import { skillName } from "@/lib/labels"
 import type { ChatAnswer, ConfirmationItem, Turn } from "../types"
 
 // APP-7a fixtures: what the router answers to the Tools and Sources command lines, in the words of
@@ -35,7 +36,7 @@ function heldFor(text: string): ChatAnswer {
   if (!skill && !sender && !learning) return heldAnswer
   const id = `cnf_tool${toolHeld.length + 1}`
   const preview: ConfirmationItem["preview"] = skill
-    ? [{ t: "fixed", origin: null, text: "Turn on the skill: ", altered: false }, { t: "quoted", origin: "owner", text: skill[1] ?? "", altered: false }]
+    ? [{ t: "fixed", origin: null, text: "Turn on the skill: ", altered: false }, { t: "quoted", origin: "owner", text: skillName(skill[1] ?? ""), altered: false }]
     : sender
       ? [{ t: "fixed", origin: null, text: "Read mail from this sender again: ", altered: false }, { t: "quoted", origin: "owner", text: sender[1] ?? "", altered: false }]
       : [{ t: "fixed", origin: null, text: "Let John draft new routines from what you do", altered: false }]
@@ -48,13 +49,17 @@ function heldFor(text: string): ChatAnswer {
     task_id: null,
     preview,
     digest: `sha256:${"d4".repeat(31)}${(toolHeld.length + 1).toString(16).padStart(2, "0")}`,
-    expires_at: "2026-11-24T08:30:00Z",
+    // The card must not open already expired: ten minutes from the moment it was asked for.
+    expires_at: new Date(Date.now() + 10 * 60_000).toISOString().replace(/\.\d+Z$/, "Z"),
   })
   return { ...heldAnswer, confirmation_id: id }
 }
 
 /** A held command, as the router's table decides it (held_commands.py): these ask for a code. */
-const HELD = [/^\/memory forget \S+ confirm$/, /^\/skills enable /, /^\/skills learning on$/, /^\/sites (add|remove|refresh)/, /^\/sources include-sender /]
+const HELD = [/^\/memory forget \S+ confirm$/, /^\/skills enable /, /^\/skills learning on$/, /^\/sites (add|remove)/, /^\/sources include-sender /]
+
+const CONNECTIONS: Record<string, string> = { conn_gmail01: "Gmail", conn_cal01: "Google Calendar", conn_tg01: "Telegram" }
+const SOURCE_NAMES: Record<string, string> = { google_calendar: "Google Calendar", whatsapp: "WhatsApp" }
 
 const WF_HEAD = "Workflows · routines John AI learned from what you asked\n\n✓ 2 learned, 1 on."
 const WF_FOOT = "/workflows <name> shows one; /workflows off|on|delete|pin|unpin <name> changes it."
@@ -81,6 +86,17 @@ export function toolAnswer(text: string): ChatAnswer | null {
   if (HELD.some((pattern) => pattern.test(text))) return heldFor(text)
   const list = lists[text]
   if (list !== undefined) return reply(list)
+  // Reading the trusted sites again is not a change to the list, so no card asks for a code.
+  if (text === "/sites refresh") return reply("Read every trusted site again. 2 sites are up to date.")
+  const refresh = /^\/sites refresh (\S+)$/.exec(text)
+  if (refresh) return reply(`Read ${refresh[1]} again. It is up to date.`)
+  // Gmail is signed out in these fixtures, so its test fails the way the real one says it does.
+  const test = /^\/sources test (\S+)$/.exec(text)
+  if (test?.[1] === "gmail") return reply("Gmail: the test failed. The sign-in expired. Sign in to Gmail again from Setup.")
+  if (test) return reply(`${SOURCE_NAMES[test[1] ?? ""] ?? skillName(test[1] ?? "")}: the test passed. John can read it.`)
+  const pause = /^\/pause (conn_\S+)$/.exec(text)
+  if (pause) return reply(`John AI stopped reading ${CONNECTIONS[pause[1] ?? ""] ?? "that source"}. Send /resume ${pause[1]} to read it again.`)
+  if (/^\/plan \S+/.test(text)) return reply("John is working out the next step for this task. It shows on the task when it is ready.")
   if (/^\/(skills|workflows|mcp|sources|pause|resume|sites)\b/.test(text)) return reply("Done.")
   return null
 }

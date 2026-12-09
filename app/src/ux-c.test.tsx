@@ -130,7 +130,10 @@ describe("Memory wording and timeline", () => {
 
 describe("a task's follow-through", () => {
   test("the change fingerprint is under Details, not on the line itself (D18)", async () => {
-    mockApi({ "/tasks/obl_trip01": ok(taskDetails.obl_trip01 as TaskDetail) })
+    // The sample trip is only Suggested (no action yet), so give it the one the line is about.
+    const trip = taskDetails.obl_trip01 as TaskDetail
+    const action = { id: "act_x1", label: "Add a calendar event", state: "unknown", outcome: "unknown", at: "2026-11-22T10:05:00Z", receipt: null, payload_hash: `sha256:${"a1".repeat(32)}` }
+    mockApi({ "/tasks/obl_trip01": ok({ ...trip, actions: [action] } as TaskDetail) })
     renderApp("#/tasks/obl_trip01")
     const prints = await screen.findAllByTestId("action-fingerprint")
     for (const print of prints) expect(print.closest("details")).not.toBeNull()

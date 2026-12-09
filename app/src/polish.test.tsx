@@ -160,11 +160,22 @@ describe("the visible proof", () => {
     expect(times).toEqual([...times].sort((a, b) => a - b))
     expect(trip[0]).toMatchObject({ kind: "noticed", source: "Gmail", dropped: true })
     expect(trip.at(-1)).toMatchObject({ kind: "reminder", state: "pending" })
-    expect(trip).toHaveLength(2 + 2 + 1 + 2 + 1)
+    expect(trip).toHaveLength(2 + 2 + 1 + 0 + 1) // evidence, history, preparation, no action, reminder
   })
 
   test("the task story runs down the five phases, oldest first, and dropped text says so once", async () => {
-    mockApi()
+    // The sample trip is only Suggested (no action), so give it the two outcomes that prove nothing.
+    const trip = taskDetails.obl_trip01!
+    const act = (id: string, outcome: "unknown" | "known_not_sent") => ({
+      id,
+      label: "Add a calendar event",
+      state: outcome,
+      outcome,
+      at: "2026-11-22T10:05:00Z",
+      receipt: null,
+      payload_hash: `sha256:${"a1".repeat(32)}`,
+    })
+    mockApi({ "/tasks/obl_trip01": ok({ ...trip, actions: [act("act_x1", "unknown"), act("act_x2", "known_not_sent")] }) })
     renderApp("#/tasks/obl_trip01")
     const story = await screen.findByTestId("task-story")
     const phases = Array.from(story.querySelectorAll<HTMLElement>("[data-phase]"))
