@@ -61,6 +61,7 @@ from pa.channel.owner_text import (
     StyledBuilder,
     due_plain,
     label,
+    reason,
     task_handle,
     task_handles,
     when_plain,
@@ -568,8 +569,10 @@ class OwnerCommandHandler:
         )
         waiting_others = sum(1 for o in listed if o.state is ObligationState.WAITING_EXTERNAL)
         builder.add("\n\n").add(label("tasks"), Mark.STRONG)
+        # `/tasks` lists a proposed task apart and never counts it as open, so this line agrees.
+        proposed_count = sum(1 for o in listed if o.state is ObligationState.PROPOSED)
         builder.add(
-            f" \u00b7 {snapshot.open_obligations} {label('open')}"
+            f" \u00b7 {snapshot.open_obligations - proposed_count} {label('open')}"
             f" \u00b7 {waiting_you} {label('waiting_you')}"
         )
         if waiting_others:
@@ -1719,8 +1722,10 @@ def _problem_text(connection: ConnectionStatus, now: datetime) -> str:
     an age and an error category only: never an item's identifier or content."""
     parts: list[str] = []
     if connection.sync_failures and connection.last_failure is not None:
+        # The category in words (`reason`), never its code: the owner reads this in Telegram.
         parts.append(
-            f"{label('sync_failing')} ({connection.last_failure.value} x{connection.sync_failures})"
+            f"{label('sync_failing')} ({reason(connection.last_failure.value)},"
+            f" x{connection.sync_failures})"
         )
     if connection.quarantined and connection.oldest_gap_at is not None:
         age = age_text(now - connection.oldest_gap_at)

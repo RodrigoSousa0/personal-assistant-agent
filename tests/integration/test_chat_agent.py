@@ -854,7 +854,7 @@ async def test_minimal_reply_mode_sends_a_pointer_when_personal_data_was_supplie
     stored text stays whole. A turn that supplied nothing is sent as it is."""
     rig.event("evt_dentist", "Dentist", f"{FRIDAY}T15:00:00+01:00", f"{FRIDAY}T16:00:00+01:00")
     result = await rig.turn(Script(["Dentist on Friday at 15:00."]), "when?", minimal=True)
-    assert result.send_text == "Your reply is ready. Run `john` to read it."
+    assert result.send_text == "Your reply is ready. Run john to read it."
     assert result.text == "Dentist on Friday at 15:00."
 
 

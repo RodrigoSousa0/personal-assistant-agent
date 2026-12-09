@@ -794,7 +794,7 @@ async def test_a_mass_refusal_publishes_nothing_and_shows_as_a_failing_sync(stor
         1,
         ErrorCategory.INVALID_INPUT,
     )
-    assert "sync failing (invalid_input x1)" in status_reply(store, T2)
+    assert "sync failing (that was not valid, x1)" in status_reply(store, T2)
 
 
 # --- review round: the rejected-item path -------------------------------------------------------
@@ -963,7 +963,7 @@ async def test_status_shows_a_failing_source_and_nothing_extra_for_a_healthy_one
     reply = status_reply(store, T2)
 
     (failing,) = problem_lines(reply)
-    assert failing.endswith("sync failing (source_unavailable x2)")
+    assert failing.endswith("sync failing (I cannot reach the service right now, x2)")
     assert reply.count("needs attention") == 1  # the healthy source shows nothing extra
     assert MARKER not in reply
 

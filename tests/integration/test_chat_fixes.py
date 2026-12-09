@@ -360,7 +360,7 @@ async def test_minimal_mode_points_when_only_the_owners_file_was_supplied(rig: C
     )
     rig.env.context = reader
     result = await rig.turn(Script(["hi"]), "hello", minimal=True)
-    assert result.send_text == "Your reply is ready. Run `john` to read it."
+    assert result.send_text == "Your reply is ready. Run john to read it."
 
 
 async def test_minimal_mode_points_when_only_an_effect_line_exists(rig: ChatRig) -> None:
@@ -373,7 +373,7 @@ async def test_minimal_mode_points_when_only_an_effect_line_exists(rig: ChatRig)
     result = await rig.turn(Script([refused, "done"]), "delete it", minimal=True)
     assert result.state is not None and not result.state.cited() and not result.state.personal
     assert result.state.effects == ["\u274c Not done: that was not valid"]
-    assert result.send_text == "Your reply is ready. Run `john` to read it."
+    assert result.send_text == "Your reply is ready. Run john to read it."
 
 
 async def test_a_site_code_is_its_own_message_even_in_minimal_mode(rig: ChatRig) -> None:
@@ -388,7 +388,7 @@ async def test_a_site_code_is_its_own_message_even_in_minimal_mode(rig: ChatRig)
     result = await rig.turn(script, "add docs.example.org as a trusted site", minimal=True)
     assert result.private_text is not None and "/sites confirm ABCD-EFGH" in result.private_text
     assert "ABCD-EFGH" not in result.text and "ABCD-EFGH" not in "\n".join(script.shown)
-    assert result.send_text == "Your reply is ready. Run `john` to read it."
+    assert result.send_text == "Your reply is ready. Run john to read it."
     assert result.template == "sites_proposal"
 
 
