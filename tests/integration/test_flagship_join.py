@@ -312,7 +312,11 @@ async def test_an_invitation_the_owner_accepts_is_prepared_with_options(
         await world.vt.run_for(timedelta(minutes=25))
         oid, kind, state = one_obligation(world)
         assert (kind, state) == ("travel", ObligationState.PROPOSED.value)  # not assumed
-        assert [t for t in world.replies() if "Suggested task" in t.split("\n")[0]]
+        assert [
+            t
+            for t in world.replies()
+            if any(x.startswith("Suggested task") for x in t.split("\n")[:2])
+        ]
         # Proposed is not prepared: nothing was read and no model was asked.
         assert replay.runs == 0 and model.calls == [] and notices(world) == []
 

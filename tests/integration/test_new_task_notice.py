@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from pa.channel.new_task_notices import (
+    GROUP_TEMPLATE,
     LOOKBACK,
     NEW_TASK_TEMPLATE,
     OVERFLOW_TEMPLATE,
@@ -123,7 +124,7 @@ def test_a_new_obligation_is_announced_once_with_its_kind_id_and_title_and_none_
     assert report.delivered == 1
     (text,) = sent(w)
     # Two lines, the title second, and no handle or ID line (9 Nov).
-    assert text == f"\u2708\ufe0f New task \u00b7 date unclear\n{TITLE}"
+    assert text == f"\u2708\ufe0f {TITLE}\nNew task \u00b7 date unclear\nFrom Demo chat"
     assert "obl_" not in text and "#" not in text
     assert "Natal" not in text  # the title is shown, the source's due wording is not
     (action,) = rows(w.store, "SELECT state, capability, obligation_id FROM actions")
@@ -141,7 +142,7 @@ def test_a_resolved_due_day_is_shown_as_a_day_and_an_unclear_one_never_as_a_date
             "due": TimeWindow(start_day=date(2026, 12, 24), zone="Europe/Brussels", uncertain=False)
         }
     )
-    assert "due 2026-12-24\n" in render_new_task_notice(resolved).text
+    assert render_new_task_notice(resolved).text.endswith("due 2026-12-24")
     instant = resolved.model_copy(
         update={
             "due": TimeWindow(
@@ -149,7 +150,7 @@ def test_a_resolved_due_day_is_shown_as_a_day_and_an_unclear_one_never_as_a_date
             )
         }
     )
-    assert "due 2027-01-22\n" in render_new_task_notice(instant).text
+    assert render_new_task_notice(instant).text.endswith("due 2027-01-22")
     # D4.10 resolves "Friday" to a one-day window whose end is exclusive: the due day is the first.
     friday = resolved.model_copy(
         update={
@@ -161,7 +162,7 @@ def test_a_resolved_due_day_is_shown_as_a_day_and_an_unclear_one_never_as_a_date
             )
         }
     )
-    assert "due 2026-10-30\n" in render_new_task_notice(friday).text
+    assert render_new_task_notice(friday).text.endswith("due 2026-10-30")
     unclear = resolved.model_copy(
         update={"due": TimeWindow(start_day=date(2026, 12, 24), label="Natal", uncertain=True)}
     )
@@ -176,7 +177,9 @@ def test_an_invited_obligation_names_both_commands(w: World) -> None:
     send(w)
 
     text = sent(w)[-1]
-    assert text == f"\U0001f465 Suggested task \u00b7 due 2026-10-30\n{INVITED_TITLE}"
+    assert text == (
+        f"\U0001f465 {INVITED_TITLE}\nSuggested task \u00b7 due 2026-10-30\nFrom Demo chat"
+    )
     # The notice is tied to its obligation by the action row, not by any ID text.
     ids = [r["obligation_id"] for r in rows(w.store, "SELECT obligation_id FROM actions")]
     assert invited_id in ids
@@ -316,7 +319,7 @@ async def test_the_supervisor_announces_a_new_obligation_once_across_ticks_and_r
 
     notices = [r.text for r in channel.adapter.log if is_notice(r.text)]
     reminders = [r.text for r in channel.adapter.log if r.text.startswith("\u23f0 Possible task")]
-    assert notices == [f"\u2708\ufe0f New task \u00b7 date unclear\n{TITLE}"]
+    assert notices == [f"\u2708\ufe0f {TITLE}\nNew task \u00b7 date unclear\nFrom Demo chat"]
     assert len(reminders) == 1  # the 08:00 digest reminder is a different message
     notify = rows(
         world.store, "SELECT obligation_id FROM actions WHERE capability = 'notify_owner'"
@@ -347,14 +350,17 @@ def test_an_invitation_whose_source_the_owner_erased_gets_no_notice(w: World) ->
 
 # --- the hourly cap (D3.17 item 2) --------------------------------------------------------------
 
+# These tests pin the hourly cap and the overflow line on their own; the catch-up summary that
+# would take a burst first is tested in its own section below.
+NO_GROUP = 10_000
 OVERFLOW_LINE = re.compile("\U0001f195 \\+(\\d+) more new tasks?\n\n/tasks")
 
 
 def is_notice(text: str) -> bool:
     """A new-task notice, not the overflow line (which keeps the new marker) or a reminder: the
-    headline of a notice is `Suggested task` or `New task`."""
-    first = text.split("\n")[0]
-    return "Suggested task" in first or "New task" in first
+    second line of a notice starts with `Suggested task` or `New task`."""
+    lines = text.split("\n")
+    return len(lines) > 1 and lines[1].startswith(("Suggested task", "New task"))
 
 
 def flood(w: World, count: int, *, first: int = 0) -> list[str]:
@@ -406,7 +412,7 @@ def run_passes(w: World, minutes: int, *, per_hour: int, every: int = 1) -> int:
     folded = 0
     for _ in range(0, minutes, every):
         folded += deliver_new_task_notices(
-            w.ctx, w.store, w.channel, w.clock, per_hour=per_hour
+            w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=per_hour
         ).folded
         w.clock.advance(timedelta(minutes=every))
     return folded
@@ -461,7 +467,7 @@ def test_a_new_obligation_after_the_line_is_announced_once_the_hour_has_passed(w
     run_passes(w, 5, per_hour=3)
     announced = [text for text in sent(w)[4:] if is_notice(text)]
     assert len(announced) == 2 and len(late) == 2
-    assert {text.split("\n")[1] for text in announced} == {
+    assert {text.split("\n")[0].split(" ", 1)[1] for text in announced} == {
         "Synthetic invitation 100",
         "Synthetic invitation 101",
     }
@@ -473,7 +479,7 @@ def test_an_hour_never_holds_more_than_the_cap_plus_one_even_across_hours(w: Wor
     sent_at: list[tuple[int, str]] = []
     for minute in range(0, 180, 2):
         before = len(sent(w))
-        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=4)
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=4)
         sent_at.extend((minute, text) for text in sent(w)[before:])
         w.clock.advance(timedelta(minutes=2))
     for start in range(0, 180):
@@ -483,15 +489,19 @@ def test_an_hour_never_holds_more_than_the_cap_plus_one_even_across_hours(w: Wor
 
 def test_a_refused_overflow_line_is_retried_and_covers_nothing_until_it_is_sent(w: World) -> None:
     flood(w, 1)
-    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=2)
     assert len(sent(w)) == 2 and overflow_lines(w) == []  # no one waits yet
     flood(w, 5, first=10)
 
     w.channel.refuse_next()
-    refused = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    refused = deliver_new_task_notices(
+        w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=2
+    )
     assert refused.folded == 0 and len(sent(w)) == 2
 
-    delivered = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    delivered = deliver_new_task_notices(
+        w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=2
+    )
     assert delivered.folded == 5
     assert overflow_lines(w) == ["\U0001f195 +5 more new tasks\n\n/tasks"]
     assert count(w.store, "actions", "capability = 'notify_owner'") == 3  # one action, retried
@@ -502,7 +512,7 @@ def test_the_cap_defaults_from_the_setting(w: World, monkeypatch: pytest.MonkeyP
     flood(w, 10)
 
     for _ in range(5):
-        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock)
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP)
 
     assert len([t for t in sent(w) if is_notice(t)]) == 3
     assert len(overflow_lines(w)) == 1
@@ -510,7 +520,7 @@ def test_the_cap_defaults_from_the_setting(w: World, monkeypatch: pytest.MonkeyP
 
 def test_a_cap_below_one_is_refused(w: World) -> None:
     with pytest.raises(PaError):
-        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=0)
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=0)
     assert sent(w) == []
 
 
@@ -575,7 +585,9 @@ def test_the_only_waiting_obligation_dismissed_mid_pass_does_not_crash_the_overf
     (late,) = flood(w, 1)
     dismiss_after_the_first_scan(w, late)
 
-    report = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=1)
+    report = deliver_new_task_notices(
+        w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=1
+    )
 
     # Counted and covered from the same read, so the line is consistent and nothing escapes.
     assert report.folded == 1 and overflow_lines(w) == ["\U0001f195 +1 more new task\n\n/tasks"]
@@ -583,7 +595,9 @@ def test_the_only_waiting_obligation_dismissed_mid_pass_does_not_crash_the_overf
 
 def test_an_empty_waiting_set_sends_no_overflow_line(w: World) -> None:
     send(w)
-    report = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=1)
+    report = deliver_new_task_notices(
+        w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=1
+    )
     assert report.folded == 0 and overflow_lines(w) == []
 
 
@@ -591,14 +605,14 @@ def test_a_channel_that_keeps_refusing_the_overflow_line_gets_a_bounded_number_o
     w: World,
 ) -> None:
     flood(w, 1)
-    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=2)
     assert len(sent(w)) == 2
     extra = 100
     for _ in range(25):  # 50 minutes, every tick refused, and a new waiter each time
         flood(w, 1, first=extra)
         extra += 1
         w.channel.refuse_next()
-        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=2)
         w.clock.advance(timedelta(minutes=2))
 
     assert overflow_lines(w) == []
@@ -620,13 +634,97 @@ def test_a_channel_that_keeps_refusing_the_overflow_line_gets_a_bounded_number_o
 
 def test_after_the_hour_the_cap_is_free_again_and_waiters_are_announced(w: World) -> None:
     flood(w, 1)
-    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=2)
     flood(w, 3, first=50)
     for _ in range(6):
         w.channel.refuse_next()
-        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=2)
     assert overflow_lines(w) == []
 
     w.clock.advance(timedelta(minutes=61))
-    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, group_min=NO_GROUP, per_hour=2)
     assert any(is_notice(text) for text in sent(w)[2:])
+
+
+# --- TGUX: a catch-up burst is one summary ------------------------------------------------------
+
+GROUP_HEADLINE = re.compile("\U0001f195 (\\d+) new things? John AI noticed")
+
+
+def summaries(w: World) -> list[str]:
+    return [text for text in sent(w) if GROUP_HEADLINE.fullmatch(text.split("\n")[0])]
+
+
+def test_a_burst_after_a_restart_is_one_summary_message_and_nothing_is_announced_twice(
+    w: World,
+) -> None:
+    invited = flood(w, 7)  # with the world's own obligation: 8 wait at once
+
+    report = send(w)
+
+    assert report.grouped == 8 and report.delivered == 1
+    (summary,) = sent(w)
+    lines = summary.split("\n")
+    assert lines[0] == "\U0001f195 8 new things John AI noticed"
+    assert sum("Synthetic invitation" in line or TITLE in line for line in lines) == 5
+    assert "+3 more" in lines and lines[-1] == "/tasks"
+    assert not any(i in summary for i in invited)  # no IDs
+    (action,) = rows(w.store, "SELECT payload_json FROM actions")
+    assert f'"template":"{GROUP_TEMPLATE}"' in action["payload_json"]
+    assert '"buttons"' not in action["payload_json"]  # no tap can be misread for one task
+
+    for _ in range(3):  # later passes, a restart included: the summary covered them all
+        w.clock.advance(timedelta(minutes=2))
+        assert send(w) == NewTaskReport()
+    assert sent(w) == [summary]
+
+
+def test_one_or_two_waiting_still_get_their_own_notice_with_buttons(w: World) -> None:
+    flood(w, 1)
+
+    report = send(w)
+
+    assert report.delivered == 2 and report.grouped == 0
+    assert all(is_notice(text) for text in sent(w)) and summaries(w) == []
+
+
+def test_a_task_after_the_summary_gets_its_own_notice(w: World) -> None:
+    flood(w, 4)
+    send(w)
+    w.clock.advance(timedelta(minutes=2))
+    flood(w, 1, first=200)
+
+    send(w)
+
+    assert len(summaries(w)) == 1
+    assert sent(w)[-1].startswith("\U0001f465 Synthetic invitation 200\nSuggested task")
+
+
+def test_a_refused_summary_covers_nothing_and_is_sent_on_the_next_pass(w: World) -> None:
+    flood(w, 3)
+    w.channel.refuse_next()
+
+    refused = send(w)
+
+    assert refused.grouped == 0 and sent(w) == []
+    delivered = send(w)
+    assert delivered.grouped == 4 and len(summaries(w)) == 1
+    assert count(w.store, "actions", "capability = 'notify_owner'") == 1  # one action, retried
+
+
+def test_the_summary_counts_against_the_hourly_cap(w: World) -> None:
+    flood(w, 4)
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=1)
+    w.clock.advance(timedelta(minutes=2))
+    flood(w, 1, first=300)
+
+    report = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=1)
+
+    assert report.delivered == 0 and report.folded == 1  # the cap is spent: the overflow line
+    assert len(summaries(w)) == 1 and len(sent(w)) == 2
+
+
+def test_minimal_mode_sends_only_the_summary_count(tmp_path: Path) -> None:
+    from pa.channel.telegram import _MINIMISED  # pyright: ignore[reportPrivateUsage]
+
+    assert GROUP_TEMPLATE in _MINIMISED

@@ -122,8 +122,10 @@ async def test_an_email_becomes_a_task_with_a_fact_a_why_and_a_reminder_on_the_r
         assert "evt_" not in why and str(m1[0]) not in why
 
         # The owner was told once, content-minimally, when it became a task.
-        # Its first line is code only, with no ID or handle (9 Nov).
-        notices = [t for t in world.replies() if "New task" in t.splitlines()[0]]
+        # Its second line is code only, with no ID or handle (9 Nov).
+        notices = [
+            t for t in world.replies() if t.splitlines()[1:2] and "New task" in t.splitlines()[1]
+        ]
         assert len(notices) == 1
         assert obligation_id not in notices[0] and task_handle(obligation_id) not in notices[0]
 

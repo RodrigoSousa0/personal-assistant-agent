@@ -33,6 +33,7 @@ from pa.channel.prepared_notices import render_prepared_notice
 from pa.channel.previews import (
     DigestItem,
     render_approval_request,
+    render_new_task_group,
     render_new_task_notice,
     render_reminder_digest,
     render_reminder_text,
@@ -97,14 +98,13 @@ DAY = TimeWindow(start_day=date(2026, 12, 20), end_day=date(2026, 12, 21), uncer
 # --- new task ---------------------------------------------------------------------------------
 
 
-def test_an_invitation_has_a_code_only_first_line_and_the_title_and_no_id() -> None:
+def test_an_invitation_leads_with_its_title_then_a_code_only_line_and_no_id() -> None:
     notice = render_new_task_notice(task(DAY))
 
-    assert notice.text == "✈️ Suggested task · due 2026-12-20\nChristmas in Lisbon"
+    assert notice.text == "✈️ Christmas in Lisbon\nSuggested task · due 2026-12-20"
     assert spans(notice) == [
-        ("strong", "Suggested task"),
-        ("date", "2026-12-20"),
         ("strong", "Christmas in Lisbon"),
+        ("date", "2026-12-20"),
     ]
     assert (
         "obl_" not in notice.text
@@ -119,14 +119,14 @@ def test_an_active_task_reads_new_task_and_an_unresolved_date_says_so() -> None:
         task(TimeWindow(label="sometime", uncertain=True), state=ObligationState.ACTIVE)
     )
 
-    assert notice.text.split("\n")[0] == "✈️ New task · date unclear"
+    assert notice.text.split("\n")[1] == "New task · date unclear"
     assert not any(mark == "date" for mark, _ in spans(notice))
 
 
 def test_the_kind_other_gets_a_pin_and_no_word() -> None:
     notice = render_new_task_notice(task(DAY, kind=ObligationKind.OTHER))
 
-    assert notice.text.startswith("\U0001f4cc Suggested task")
+    assert notice.text.startswith("\U0001f4cc Christmas in Lisbon\nSuggested task")
 
 
 @pytest.mark.parametrize(
@@ -142,22 +142,22 @@ def test_a_title_from_a_source_is_text_and_never_an_entity(title: str) -> None:
     notice = render_new_task_notice(task(DAY, title=title))
     marks = spans(notice)
 
-    # Exactly the spans code drew: the headline, the date, the title as a whole.
-    assert [mark for mark, _ in marks] == ["strong", "date", "strong"]
-    assert marks[2][1] == title
+    # Exactly the spans code drew: the title as a whole, then the date.
+    assert [mark for mark, _ in marks] == ["strong", "date"]
+    assert marks[0][1] == title
 
 
 def test_a_title_with_line_breaks_stays_one_line() -> None:
     notice = render_new_task_notice(task(DAY, title="Line one\nLine two‮"))
 
-    assert notice.text.split("\n")[1] == "Line one Line two"
+    assert notice.text.split("\n")[0] == "✈️ Line one Line two"
 
 
 def test_a_new_task_notice_has_two_lines_and_no_handle() -> None:
     notice = render_new_task_notice(task(DAY, title="A secret title"))
 
     lines = notice.text.split("\n")
-    assert len(lines) == 2 and lines[1] == "A secret title"
+    assert len(lines) == 2 and lines[0] == "✈️ A secret title"
     assert "#859af5" not in notice.text
 
 
@@ -443,3 +443,76 @@ def test_the_prepared_notice_first_and_last_line_are_the_minimal_form() -> None:
     assert spans(notice)[-1] == ("code", "/why #859af5")
     sent = _first_and_last(notice.text)
     assert sent.split("\n")[0] == lines[0] and sent.endswith(lines[-1])
+
+
+# --- TGUX: a friendlier notice and one message for a catch-up ---------------------------------
+
+
+def test_the_notice_says_where_it_came_from_on_its_own_line() -> None:
+    notice = render_new_task_notice(task(DAY), source="WhatsApp")
+
+    assert notice.text.split("\n") == [
+        "✈️ Christmas in Lisbon",
+        "Suggested task · due 2026-12-20",
+        "From WhatsApp",
+    ]
+
+
+def test_a_title_with_nothing_printable_leads_with_the_headline() -> None:
+    notice = render_new_task_notice(task(DAY, title="​"))
+
+    assert notice.text == "✈️ Suggested task\nDue 2026-12-20"
+
+
+def test_a_catch_up_is_one_message_with_a_count_each_title_and_day_and_the_list_command() -> None:
+    items = [
+        task(DAY),
+        task(
+            TimeWindow(label="soon", uncertain=True),
+            title="Synthetic dinner",
+            kind=ObligationKind.OTHER,
+            oid="obl_" + "1" * 32,
+        ),
+    ]
+    summary = render_new_task_group(items)
+
+    assert summary.text == (
+        "\U0001f195 2 new things John AI noticed\n"
+        "✈️ Christmas in Lisbon · 2026-12-20\n"
+        "\U0001f4cc Synthetic dinner · date unclear\n\n/tasks"
+    )
+    assert spans(summary) == [
+        ("strong", "2 new things John AI noticed"),
+        ("date", "2026-12-20"),
+        ("code", "/tasks"),
+    ]
+    assert "obl_" not in summary.text
+
+
+def test_a_long_catch_up_lists_five_and_counts_the_rest() -> None:
+    items = [task(DAY, title=f"Synthetic task {i}", oid=f"obl_{i:032d}") for i in range(8)]
+    summary = render_new_task_group(items, phone_link="http://192.168.1.20:8765/#/tasks")
+
+    lines = summary.text.split("\n")
+    assert lines[0] == "\U0001f195 8 new things John AI noticed"
+    assert [line for line in lines if "Synthetic task" in line] == [
+        f"✈️ Synthetic task {i} · 2026-12-20" for i in range(5)
+    ]
+    assert "+3 more" in lines
+    assert "On your phone: http://192.168.1.20:8765/#/tasks" in lines
+    assert lines[-1] == "/tasks"
+
+
+def test_minimal_mode_picks_the_code_only_line_of_either_layout() -> None:
+    from pa.channel.owner_text import Mark, StyledBuilder
+    from pa.channel.telegram import _task_code_line  # pyright: ignore[reportPrivateUsage]
+
+    new = render_new_task_notice(task(DAY), source="WhatsApp")
+    assert _task_code_line(new.text, new.format()) == "Suggested task · due 2026-12-20"
+    # A notice stored before TGUX: the code line first, the title (bold) second.
+    builder = StyledBuilder().add("✈️ ").add("Suggested task", Mark.STRONG).add(" · due ")
+    old = builder.date(date(2026, 12, 20)).add("\n").add("Christmas in Lisbon", Mark.STRONG).build()
+    assert _task_code_line(old.text, old.format()) == "✈️ Suggested task · due 2026-12-20"
+    # No usable format: the first line, as minimal mode always sent.
+    assert _task_code_line(old.text, None) == "✈️ Suggested task · due 2026-12-20"
+    assert _task_code_line(old.text, "garbage") == "✈️ Suggested task · due 2026-12-20"

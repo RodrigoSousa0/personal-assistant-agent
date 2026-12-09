@@ -19,7 +19,7 @@ from pathlib import Path
 from pa.appserver.files import is_rfc1918, listening_file
 from pa.ops.run_status import pid_alive
 
-__all__ = ["phone_task_link"]
+__all__ = ["phone_task_link", "phone_tasks_link"]
 
 
 # `pa.appserver.devices.devices_file`, written again because that module imports this layer
@@ -51,7 +51,20 @@ def _json(path: Path) -> object:
 def phone_task_link(data_dir: Path | None, obligation_id: str) -> str | None:
     """`http://<address>:<port>/#/tasks/<id>` when a phone is paired and the home-network
     listener is serving, else None."""
-    if data_dir is None or _ID.fullmatch(obligation_id) is None:
+    if _ID.fullmatch(obligation_id) is None:
+        return None
+    base = _app_base(data_dir)
+    return None if base is None else f"{base}/#/tasks/{obligation_id}"
+
+
+def phone_tasks_link(data_dir: Path | None) -> str | None:
+    """`http://<address>:<port>/#/tasks`, the task list, under the same conditions."""
+    base = _app_base(data_dir)
+    return None if base is None else f"{base}/#/tasks"
+
+
+def _app_base(data_dir: Path | None) -> str | None:
+    if data_dir is None:
         return None
     devices = _json(data_dir.joinpath(*_DEVICES))
     paired = isinstance(devices, dict) and bool(devices.get("devices"))
@@ -65,4 +78,4 @@ def phone_task_link(data_dir: Path | None, obligation_id: str) -> str | None:
         return None  # a record left by a run that died, or a damaged pid
     if not is_rfc1918(address) or not 0 < port < 65536:
         return None
-    return f"http://{address}:{port}/#/tasks/{obligation_id}"
+    return f"http://{address}:{port}"
