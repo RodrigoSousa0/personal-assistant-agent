@@ -1,7 +1,8 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test, vi } from "vitest"
-import { agents, status } from "@/api/fixtures"
-import { failure, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
+import { agents, approvalCard, status } from "@/api/fixtures"
+import { setViewport } from "@/test/environment"
+import { ALL, failure, mockApi, ok, openApproval, renderApp, withFeatures } from "@/test/helpers"
 
 // AUDIT6 batch 3: the last frontend findings before the live presentation.
 
@@ -111,5 +112,28 @@ describe("What John did", () => {
     const names = links.map((a) => a.getAttribute("aria-label"))
     expect(new Set(names).size).toBe(names.length)
     for (const a of links) expect(a).toHaveTextContent("Open the task")
+  })
+})
+
+describe("phone", () => {
+  test("the approval sheet says Waiting for your OK once", async () => {
+    setViewport(390)
+    mockApi({ ...withFeatures(ALL), "/approvals/act_demo01": ok(approvalCard) })
+    renderApp("#/today")
+    await openApproval()
+    const sheet = await screen.findByTestId("approval-sheet")
+    expect(within(sheet).getAllByText("Waiting for your OK")).toHaveLength(1)
+  })
+
+  test("Today does not say nothing else needs you while rows are folded away", async () => {
+    setViewport(390)
+    mockApi({ ...withFeatures(ALL) })
+    renderApp("#/today")
+    await screen.findByText("Needs you")
+    const showAll = screen.queryByRole("button", { name: "Show all" })
+    expect(showAll).not.toBeNull()
+    expect(screen.queryByText("Nothing else needs you today.")).toBeNull()
+    fireEvent.click(showAll!)
+    expect(await screen.findByText("Nothing else needs you today.")).toBeInTheDocument()
   })
 })

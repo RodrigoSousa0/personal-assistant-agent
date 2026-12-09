@@ -42,7 +42,7 @@ const ENDED = new Set(["already_decided", "superseded_or_decided"])
  * and a `lan` session can read the card but not act on it. "Approve this change" is the card's one
  * accent-filled button, and it waits for all six characters with the reason written under it.
  */
-export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDecided?: () => void }) {
+export function ApprovalCard({ actionId, onDecided, sheet = false }: { actionId: string; onDecided?: () => void; sheet?: boolean }) {
   const narrow = useLayout() === "phone"
   const { t } = useI18n()
   const { lan } = useApp()
@@ -174,7 +174,8 @@ export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDeci
           <ShieldCheck />
         </span>
         <div className="hy-stack min-w-0 flex-1 gap-1">
-          <p className="jc-decision__kicker">{t("decisionTitle")}</p>
+          {/* In a sheet the sheet's own title already says it. */}
+          {sheet ? null : <p className="jc-decision__kicker">{t("decisionTitle")}</p>}
           <p className="hy-title">{data.label}</p>
           <p className="hy-secondary">{t("approvalOnce")}</p>
         </div>
@@ -256,6 +257,7 @@ export function OpenApproval({ actionId, onClose }: { actionId: string; onClose:
         <Sheet label={t("decisionTitle")} onClose={onClose} testId="approval-sheet">
           <ApprovalCard
             actionId={actionId}
+            sheet
             onDecided={() => {
               onClose()
               // The row that opened it leaves with the decision: focus goes to the page, after the
