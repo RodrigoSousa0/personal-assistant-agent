@@ -1,9 +1,9 @@
 """What John AI says to a command sent without its argument (D11.3a, review fix S2).
 
-Telegram's command menu sends `/done` bare when the owner taps it, and ten commands need an
-argument. The router refuses a bare one like any malformed command; `OwnerChannelLoop` asks this
-module first, so the owner gets the exact next command and the IDs to use instead of "I did not
-understand".
+An owner types `/done` bare, or the app sends `/pause` bare to list the choices, and ten
+commands need an argument (the Telegram menu lists only commands that take none). The router
+refuses a bare one like any malformed command; `OwnerChannelLoop` asks this module first, so the
+owner gets the exact next command and the IDs to use instead of "I did not understand".
 
 Rules:
 
@@ -41,8 +41,9 @@ from pa.web.registry import SiteRegistry
 
 __all__ = ["BARE_COMMANDS", "bare_command_reply"]
 
-# The router commands that need an argument and so arrive bare from the menu. `/start`, `/help`,
-# `/new`, `/status` and `/tasks` take none; `/forget` is not in the menu.
+# The router commands that need an argument, answered with their choices when one arrives bare
+# (typed, or sent by the app to list them). `/start`, `/help`, `/new`, `/status` and `/tasks` take
+# none.
 BARE_COMMANDS = frozenset(
     {"accept", "dismiss", "done", "snooze", "why", "approve", "deny", "correct", "pause", "resume"}
 )

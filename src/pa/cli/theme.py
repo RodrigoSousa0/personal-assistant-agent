@@ -744,12 +744,6 @@ def theme_for(profile: Profile) -> Theme:
     return Theme({role.value: style for role, style in role_styles(profile).items()})
 
 
-def _force_terminal(profile: Profile, emits_ansi: bool) -> bool | None:
-    if profile.legacy:
-        return None  # let Rich use the Win32 console API
-    return emits_ansi
-
-
 def _console_color_system(profile: Profile) -> Literal["standard", "256", "truecolor"]:
     if profile.color and not profile.legacy and profile.skin in {"ember", "harbor"}:
         return "truecolor" if profile.color_system == "truecolor" else "256"

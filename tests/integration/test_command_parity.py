@@ -1463,3 +1463,12 @@ def test_h3_stop_says_the_same_words_in_telegram_the_runner_and_the_terminal(
     assert telegram_says(telegram, "/stop")[0] == STOPPING_TEXT
     assert run_stop() == STOPPING_TEXT
     assert asked == ["stop", "stop"]
+
+
+def test_the_two_tables_of_scripted_owner_verbs_name_the_same_verbs() -> None:
+    # `pa.app` routes these seven verbs to the plain-text `OwnerCli` when `--db` or `--owner` is
+    # given and to the screens otherwise; the two literal tables must not drift apart.
+    from pa.channel.cli import CLI_VERBS
+    from pa.cli.program import SCREEN_OWNER_VERBS
+
+    assert set(CLI_VERBS) == SCREEN_OWNER_VERBS and len(CLI_VERBS) == len(SCREEN_OWNER_VERBS)

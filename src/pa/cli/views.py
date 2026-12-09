@@ -115,7 +115,6 @@ from pa.web.search import WebSearchState
 
 MAX_OPEN_SHOWN = 10  # as `OwnerCommandHandler`
 MAX_PROPOSED_SHOWN = 5
-MAX_EVIDENCE_DAYS = 14
 QUIET_AFTER = timedelta(minutes=3)
 OLLAMA_PROBE_TIMEOUT_S = 2.0
 EXPIRY_NOTE = "expired without an answer"
@@ -784,10 +783,6 @@ def _evidence_rows(state: EvidenceState) -> tuple[VRow, ...]:
             )
         )
     return tuple(rows)
-
-
-def _fix_commands(*lines: str) -> tuple[str, ...]:
-    return tuple(lines)
 
 
 def _runtime_row(i: StatusInputs, compact: bool) -> VRow:

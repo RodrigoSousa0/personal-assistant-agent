@@ -99,7 +99,6 @@ REMINDER_DIGEST_TEMPLATE = "reminder_digest"
 # model stack at CLI start-up.
 FOLLOW_UP_TEMPLATE = "briefing_item"
 # Notice states that mean the reminder went out, or may have: it is never listed or sent again.
-_SENT_STATES = frozenset({ActionState.CONFIRMED, ActionState.UNKNOWN, ActionState.DISPATCHING})
 _MEMBER = "digest_member\x1f"
 
 

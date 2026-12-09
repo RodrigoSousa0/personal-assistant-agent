@@ -157,8 +157,6 @@ __all__ = [
     "run_program_command",
 ]
 
-PROGRAMS = ("john", "pa")
-
 # Each chat command (the router's grammar) and the verb that runs it on the command line. A command
 # the router learns and this table does not know is a command in one channel only; the parity test
 # fails on it. `None` marks a command that is deliberately not a verb, with the reason beside it.
@@ -329,7 +327,6 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "forget": lambda a: "/forget chat" + (" confirm" if a.confirm else ""),
     "help": lambda a: "/help" + (f" {a.topic}" if a.topic else ""),
 }
-PROGRAM_VERBS = (*_LINE_VERBS, "logs", "pairing")
 
 # Builds the ask path's dependencies for the paired owner: (deps or None, closer). `pa.app` supplies
 # one over `_runtime_parts`, so free text uses exactly what `pa run` answers with.
