@@ -111,6 +111,8 @@ describe("approval cards", () => {
     typeCode("K7Q")
     expect(approve).toBeDisabled()
     expect(approve.getAttribute("aria-describedby")).toBe(screen.getByText("Type all six characters of the code first.").id)
+    // Guidance, not an error: neutral secondary text, never the warning colour.
+    expect(screen.getByText("Type all six characters of the code first.")).not.toHaveClass("text-warning")
     fireEvent.click(approve)
     expect(posts(calls).filter((c) => c.path === "/approvals/act_demo01")).toEqual([])
     typeCode("k7q-4mz")
@@ -254,6 +256,7 @@ describe("held changes", () => {
     // AUDIT6 B6: Yes is off, with the reason in words, until a code is typed.
     expect(yes).toBeDisabled()
     expect(within(held).getByText("Get a code first, then type it here.")).toBeInTheDocument()
+    expect(within(held).getByText("Get a code first, then type it here.")).not.toHaveClass("text-warning")
     fireEvent.click(yes)
     expect(posts(calls)).toEqual([])
     fireEvent.click(within(held).getByRole("button", { name: "Get a code" }))

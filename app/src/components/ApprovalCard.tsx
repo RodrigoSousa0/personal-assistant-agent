@@ -237,7 +237,7 @@ export function ApprovalCard({ actionId, onDecided, sheet = false }: { actionId:
             </button>
           </div>
           {missing && !phone ? (
-            <p className="hy-secondary text-warning" id={hintId}>
+            <p className="hy-secondary" id={hintId}>
               {missing}
             </p>
           ) : null}
