@@ -31,6 +31,11 @@ describe("dates in the owner's zone", () => {
       formatDue({ due: "2026-12-24", due_is: "by", due_uncertain: false }, zone, t),
     ).toBe("by Thu 24 Dec")
   })
+
+  test("an event on a day with no time says on that day, not at it", () => {
+    const t = makeT()
+    expect(formatDue({ due: "2026-12-22", due_is: "at", due_uncertain: false }, zone, t)).toBe("on Tue 22 Dec")
+  })
 })
 
 describe("how far a due day is (AUDIT6)", () => {

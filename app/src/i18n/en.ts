@@ -53,6 +53,7 @@ export const en = {
   prepared: "Prepared",
   dueBy: "by {when}",
   dueAt: "at {when}",
+  dueOn: "on {when}",
   dateNotCertain: "Date not fixed yet",
   noDate: "No date yet",
   kindTravel: "Trip",

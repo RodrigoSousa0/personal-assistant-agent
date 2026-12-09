@@ -84,7 +84,7 @@ export function dueDistance(
   return { text: days === 1 ? t("dueInTomorrow") : t("dueInDays", { n: days }), late: false }
 }
 
-/** The due line of a task card: "by Thu 24 Dec", "at 14:00", or "date not certain". */
+/** The due line of a task card: "by Thu 24 Dec", "on Tue 22 Dec", "at 14:00", or "date not certain". */
 export function formatDue(
   task: Pick<Task, "due" | "due_is" | "due_uncertain">,
   zone: string,
@@ -94,7 +94,7 @@ export function formatDue(
   if (task.due_uncertain) return t("dateNotCertain")
   if (task.due === null) return t("noDate")
   if (task.due_is === "by") return t("dueBy", { when: formatDay(task.due, zone) })
-  if (dateOnly(task.due)) return t("dueAt", { when: formatDay(task.due, zone) })
+  if (dateOnly(task.due)) return t("dueOn", { when: formatDay(task.due, zone) })
   const sameDay = formatDay(task.due, zone) === formatDay(now.toISOString(), zone)
   return t("dueAt", {
     when: sameDay ? formatTime(task.due, zone) : formatInstant(task.due, zone),
