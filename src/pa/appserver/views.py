@@ -19,7 +19,6 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pa import __version__
-from pa.agents.chat_context import LANGUAGE_KEY
 from pa.agents.fact_keys import FactKey
 from pa.agents.prepared_offers import stored_offers
 from pa.appserver.build_info import SOURCE_SHA256
@@ -476,6 +475,11 @@ def _option(o: FlightOption, hidden: bool) -> dict[str, object]:
         "observed_at": _utc_text(o.observed_at),
         "availability_uncertain": o.availability_uncertain,
     }
+
+
+# The profile key a language preference is saved under (`pa.agents.chat_context.LANGUAGE_KEY`,
+# which this package may not import; a test keeps the two equal).
+LANGUAGE_KEY = "language"
 
 
 def _has_due(window: TimeWindow) -> bool:

@@ -3312,3 +3312,10 @@ def test_me_gathers_the_status_inputs_once(
     monkeypatch.setattr(views, "_status_inputs", spy)
     assert get_json(api_client, "/api/v1/me")["schema"] == 1
     assert len(calls) == 1
+
+
+def test_the_app_server_names_the_language_key_the_chat_saves() -> None:
+    from pa.agents.chat_context import LANGUAGE_KEY as SAVED
+    from pa.appserver.views import LANGUAGE_KEY
+
+    assert LANGUAGE_KEY == SAVED
