@@ -97,7 +97,7 @@ It runs these sections in order:
 
 | Section | What it does |
 |---|---|
-| `settings` | Writes `.env` with `PA_MODE` and `PA_RUN_OWNER` only (UTF-8, no byte-order mark). It asks for an owner ID (default from your Windows user name) and a mode: `personal` (your own accounts, the default) or `demo` (a safe demo with synthetic data; the file keeps the name `fixture`, which is accepted too). An existing `.env` is never overwritten: it shows the key names and carries on. |
+| `settings` | Writes `.env` with `PA_MODE` and `PA_RUN_OWNER` only (UTF-8, no byte-order mark). It asks for an owner ID (default from your Windows user name) and a mode: `personal` (your own accounts, the default) or `demo` (a safe demo with synthetic data). Only the prompt takes `demo`: the file gets `PA_MODE=fixture`, and `.env` accepts only `personal` or `fixture`; any other value stops every command with `invalid_input: PA_MODE in <file> is not valid`. An existing `.env` is never overwritten: it shows the key names and carries on. |
 | `doctor` | The environment and storage checks of `john doctor`. It stops at the first failing check and says how to fix it (section 9). |
 | `instance` | `john setup` for that owner: data folder, database, manifest key, owner entity. |
 | `telegram` | The bot token, the webhook, pairing, the connection and one setup message (below). |
@@ -987,7 +987,7 @@ Ctrl-D. `john --help` lists them too.
 | `john doctor`: Storage, `directory_access` | The data folder is readable by another account. Keep it readable by your account only, or set `PA_DATA_DIR` to a new folder. A folder that does not exist yet is fine: the check reads the folder it would inherit from, and `john onboard` creates it. |
 | `john doctor`: Storage, `sqlite_engine` | This Python's SQLite is too old for personal data. Install a newer Python 3.12 and run the installer again. |
 | `personal mode refused, failed checks: ...` | Every failed check is listed. Fix each, run `john doctor`, try again. |
-| `john run is active; stop it first` | `john setup` and `john connect` need the instance lock that `john run` holds. Press Ctrl-C in its window. |
+| `john run is running; stop it first (Ctrl-C in its window)` | `john onboard`, `john setup` and `john connect` need the instance lock that `john run` holds. Press Ctrl-C in its window. A second `john run` says `John AI is already running` instead. |
 | `no Google consent is stored` | Run sections 5.1 steps 5 and 6 again. |
 | `consent expired or revoked` | Testing-status tokens last about seven days. Stop `john run` first (`john google consent` is refused while it runs), run `john google consent`, then `john connect gmail` and `john run` again. |
 | `this is a different account from the one already connected` | You consented as another Google account. Connections never switch accounts. Use the original account again, or remove the old one by hand (section 11): `john forget` erases only the conversation. |
@@ -1041,6 +1041,14 @@ month's call and token counts (no text). Search and the database stay on this ma
 - **Stop**: Ctrl-C in the `john run` window. In-flight work gets about ten seconds, then the lock is
   released. If you turned on autostart (section 7.2), `john service uninstall` stops it from
   starting again at the next sign-in.
+- **Stopping John**:
+  - Ctrl-C in the `john run` window stops it cleanly (SIGTERM, and SIGHUP on Linux and macOS, do the same).
+  - If the desktop app started John hidden, **Quit** in the tray leaves John running (see
+    [desktop-app/README.md](../desktop-app/README.md)). Stop it in Task Manager by ending the
+    `john.exe` process. This is abrupt: an action in flight shows as "unknown" at the next start.
+  - So for a presentation, start `john run` from a visible terminal.
+  - On Linux or macOS: `kill -TERM <pid>`.
+  - `john status` shows whether it is running.
 - **Back up** (a snapshot also happens daily while `john run` is running):
 
   ```powershell

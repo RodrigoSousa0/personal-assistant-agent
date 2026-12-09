@@ -41,7 +41,7 @@ from pa.core.results import PaError
 from pa.db.store import open_store
 from pa.ops import onboard
 from pa.ops.onboard import StepState, run_onboard
-from pa.ops.paths import RUN_ACTIVE_MESSAGE, database_path
+from pa.ops.paths import RUN_BUSY_MESSAGE, database_path
 from pa.ops.secrets import SecretStore
 from tests.integration.test_connection_lifecycle import (
     OTHER_PRINCIPAL,
@@ -409,7 +409,7 @@ def test_onboarding_google_is_refused_while_john_run_holds_the_instance_lock(
     code, console, browser, world = google_section(
         tmp_path, dead_store(), google, [], prepare=prepare
     )
-    assert code == 1 and RUN_ACTIVE_MESSAGE in " ".join(console.text.split()).lower()
+    assert code == 1 and RUN_BUSY_MESSAGE.lower() in " ".join(console.text.split()).lower()
     assert google.refreshes == 0 and browser.urls == []
     assert world.secrets.get(REFRESH_TOKEN_KEY) == DEAD_TOKEN
 

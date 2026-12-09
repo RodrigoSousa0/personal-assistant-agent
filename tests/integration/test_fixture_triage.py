@@ -160,7 +160,22 @@ def test_model_failure_is_a_nonzero_fixture_exit_with_no_obligation(
     assert all(
         row[0] == "source_unavailable" for row in rows(path, "SELECT failure_category FROM runs")
     )
-    assert "Vens cá a casa" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Vens cá a casa" not in out
+    assert (
+        out.rstrip().splitlines()[-1]
+        == "The local model did not answer. Start Ollama, then run `john doctor --load`."
+    )
+
+
+def test_the_ollama_hint_is_only_for_a_model_that_did_not_answer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    install_model(monkeypatch, fixture_model([]))
+    assert app.main(["fixture", "run", "--triage", "--db", str(tmp_path / "ok.db")]) == 0
+    assert "Start Ollama" not in capsys.readouterr().out
 
 
 def test_non_loopback_model_destination_is_rejected_before_model_construction(

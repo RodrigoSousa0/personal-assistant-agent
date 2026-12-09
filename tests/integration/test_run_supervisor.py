@@ -1334,6 +1334,32 @@ async def test_sigterm_is_a_graceful_stop_that_releases_the_lock(tmp_path: Path)
     assert final is not None and final["state"] == "stopped"
 
 
+@pytest.mark.anyio
+async def test_sighup_is_a_graceful_stop_that_releases_the_lock(tmp_path: Path) -> None:
+    """A shell that dies sends SIGHUP on POSIX; it must drain like SIGTERM, not kill the run."""
+    sighup = getattr(signal, "SIGHUP", None)
+    if sighup is None:
+        pytest.skip("no SIGHUP on this platform")
+    db = tmp_path / "pa.db"
+    seed(db)
+    rig = make_rig(tmp_path, db=db)
+    sup = rig.supervisor()
+    restore = install_stop_signals(sup)
+    try:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(sup.run)
+            with anyio.fail_after(10):
+                await sup.started.wait()
+            signal.raise_signal(sighup)
+    finally:
+        restore()
+
+    with instance_lock(db):
+        pass
+    final = read_run_status(db)
+    assert final is not None and final["state"] == "stopped"
+
+
 # --- acceptance 10: pa sync --now --------------------------------------------------------------
 
 
@@ -1368,6 +1394,7 @@ async def test_sync_now_is_refused_while_pa_run_runs_and_works_when_it_does_not(
             main, ["sync", "--now", "conn_manual", "--owner", str(OWNER), "--db", str(db)]
         )
     assert refused == 1 and said == [RUN_ACTIVE_MESSAGE]
+    assert "stop it first" not in RUN_ACTIVE_MESSAGE and "sync" in RUN_ACTIVE_MESSAGE
     assert code == 1 and RUN_ACTIVE_MESSAGE in capsys.readouterr().out
     assert times.at == []  # the refused passes never reached the provider
 
