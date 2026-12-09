@@ -381,11 +381,11 @@ export const memory: Memory = {
     {
       id: "d1",
       kind: "person",
-      text: "Lotte is a colleague from the lab",
+      text: "Lotte",
       relation: "colleague",
       when: null,
       with_whom: null,
-      about: null,
+      about: "Works in the same lab",
       linked: [],
       from_owner: false,
       provider: "whatsapp",

@@ -431,11 +431,6 @@ function PersonKnows({ line, plans, onOpen }: { line: MemoryDigest; plans: Memor
   const nothing = !line.about && !specific(line) && plans.length === 0
   return (
     <>
-      {line.about ? (
-        <p className={phone ? `text-[14px] ${muted}` : "hy-secondary"} data-testid="person-about">
-          <Text value={line.about} />
-        </p>
-      ) : null}
       {nothing ? <p className={phone ? `text-[14px] ${muted}` : "hy-meta"}>{t("personUnknown")}</p> : null}
       {plans.length > 0 ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="person-plans">
@@ -453,6 +448,17 @@ function PersonKnows({ line, plans, onOpen }: { line: MemoryDigest; plans: Memor
         </div>
       ) : null}
     </>
+  )
+}
+
+/** Who a person is, as the messages said it: shown right under their name. */
+function PersonAbout({ line }: { line: MemoryDigest }) {
+  const phone = useLayout() === "phone"
+  if (!line.about) return null
+  return (
+    <p className={phone ? `text-[14px] ${muted}` : "hy-secondary"} data-testid="person-about">
+      <Text value={line.about} />
+    </p>
   )
 }
 
@@ -477,7 +483,9 @@ function Word({ tone, children }: { tone?: "info" | "warning" | "danger"; childr
 }
 
 /** One item of the list: its title and meta, the note menu, and "Where this came from" to open. */
-function ItemRow({ item, extra, domId }: { item: Item; extra?: ReactNode; domId?: string }) {
+/** `sub` sits right under the title (a person's `about`: who they are before where it came from);
+ * `extra` follows the meta line. */
+function ItemRow({ item, sub, extra, domId }: { item: Item; sub?: ReactNode; extra?: ReactNode; domId?: string }) {
   const { t } = useI18n()
   const day = useDay()
   const [open, setOpen] = useState(false)
@@ -501,6 +509,7 @@ function ItemRow({ item, extra, domId }: { item: Item; extra?: ReactNode; domId?
             <p className={`text-[16px] font-medium leading-snug ${strong}`}>
               <Text value={itemTitle(item, t, day)} />
             </p>
+            {sub}
             <div className="mt-0.5">
               <ItemMeta item={item} />
             </div>
@@ -538,6 +547,7 @@ function ItemRow({ item, extra, domId }: { item: Item; extra?: ReactNode; domId?
         <p className="john-row__title">
           <Text value={itemTitle(item, t, day)} />
         </p>
+        {sub}
         <ItemMeta item={item}>
           <button
             type="button"
@@ -648,7 +658,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
         <Panel id="mem-people" title={t("peoplePanel")} count={people.length} hint={capped ? t("digestShown", { shown: data.digest.length, total: data.digest_total }) : t("peoplePanelHint")}>
           <ul className="hy-list">
             {people.map((p) => (
-              <ItemRow key={p.id} item={{ kind: "digest", line: p }} extra={<PersonKnows line={p} plans={linkedOf(p, "plan")} onOpen={openPlan} />} />
+              <ItemRow key={p.id} item={{ kind: "digest", line: p }} sub={<PersonAbout line={p} />} extra={<PersonKnows line={p} plans={linkedOf(p, "plan")} onOpen={openPlan} />} />
             ))}
           </ul>
         </Panel>

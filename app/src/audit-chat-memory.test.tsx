@@ -107,7 +107,7 @@ describe("memory", () => {
     mockApi({ ...CHAT, "/memory": ok(linked) })
     renderApp("#/memory")
     fireEvent.click(await screen.findByRole("button", { name: "Map" }))
-    fireEvent.click(await screen.findByRole("button", { name: /^Lotte is a colleague from the lab/ }))
+    fireEvent.click(await screen.findByRole("button", { name: /^Lotte, Works in the same lab/ }))
     const button = within(await screen.findByTestId("node-links")).getAllByRole("button")[0] as HTMLElement
     button.focus()
     fireEvent.click(button)

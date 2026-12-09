@@ -184,7 +184,7 @@ describe("Memory", () => {
     expect(within(fact).getByText("Replaced 1 earlier value")).toBeInTheDocument()
     expect(within(fact).getByText(/^your message in the app, /)).toBeInTheDocument()
     // A chat line: its relation, and whose message it came from.
-    const line = screen.getByText("Lotte is a colleague from the lab").closest("[data-testid=digest]") as HTMLElement
+    const line = screen.getByText("Lotte", { selector: ".john-row__title *, .john-row__title" }).closest("[data-testid=digest]") as HTMLElement
     expect(within(line).queryByText("Person")).toBeNull() // the People panel already says it
     expect(within(line).getByText("Colleague")).toBeInTheDocument()
     fireEvent.click(within(line).getByRole("button", { name: "Where this came from" }))

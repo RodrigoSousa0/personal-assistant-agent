@@ -136,6 +136,23 @@ context); the Timeline view; a Leho reader fix.
 
 ## Implementer report
 
+Built by a laptop builder (WIP `b4aa662a`) and finished in the cloud session (9 Dec 2026).
+
+| Acceptance | Test |
+|---|---|
+| 1 six/seven-field lines | `tests/unit/test_digest.py::test_an_older_six_field_line_decodes_and_a_seven_field_line_round_trips`, `test_a_stored_line_cannot_gain_a_field_or_a_line` |
+| 2 person update rule | `tests/integration/test_appserver_api.py::test_a_later_message_that_says_less_never_erases_a_person_s_role` |
+| 3 template + pin | `tests/unit/test_digest.py::test_the_template_asks_for_about_with_its_reason_and_the_import_drops_it_from_plans`, `test_the_template_carries_the_rules_with_their_reasons` and the prompt-version pin test |
+| 4 step stores `about` on a person only | `tests/integration/test_chat_digest_review.py::test_the_step_stores_about_on_a_person_and_drops_it_from_a_plan` |
+| 5 `linked` | `tests/integration/test_appserver_api.py::test_digest_lines_that_share_a_source_event_list_each_other_in_linked`, `test_minimal_replies_hide_about_but_keep_the_link_ids` |
+| 6 prompt fence | `tests/unit/test_digest.py::test_a_prompt_row_prints_about_quoted_after_with_whom` |
+| 7-10 app | `app/src/console.test.tsx` (person card, Earlier plans, map labels/lines/keyboard, no invented link) |
+| extra: chat search matches `about` | `tests/integration/test_memory_recall.py::test_a_person_is_found_by_who_they_are_not_only_by_name` |
+
+Checks (worktree, 9 Dec): ruff check and format clean; pyright 0 errors (Linux); app `vitest` 46 files / 618 tests passed; `tsc` clean; targeted
+`pytest tests/unit tests/contract tests/integration -k "digest or memory or appserver or chat_tools"` all passed. A person's `about` sits under
+the name (not after the meta line). Screenshots: `docs/slices/MEMUI/` (people list 1280, map 1280 and 1024; no horizontal scroll, no console errors).
+
 ## Review
 
 ## Integration (orchestrator)
