@@ -66,7 +66,7 @@ function initial() {
       restart_needed: false,
     },
     service: { installed: false, state: null as string | null },
-    update: { current: "1.1.0", available: "1.2.0" as string | null },
+    update: { current: "2.6.2", available: "2.7.0" as string | null },
     paired: null as string | null,
     // One site in every state (AD-42); the hosts are public school addresses or invented ones.
     sites: [

@@ -174,6 +174,6 @@ describe("More", () => {
     renderApp("#/more/about")
     expect(await screen.findByText("c3c559e94f4a")).toBeInTheDocument()
     expect(screen.getByText(/^Search anywhere with (Ctrl K|⌘K)\.$/)).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByText("1.1.0")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText("2.6.2")).toBeInTheDocument())
   })
 })

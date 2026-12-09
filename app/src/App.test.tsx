@@ -202,7 +202,7 @@ describe("More", () => {
     mockApi()
     renderApp("#/more/about")
     expect(await screen.findByText("c3c559e94f4a")).toBeInTheDocument()
-    expect(screen.getByText("1.1.0")).toBeInTheDocument()
+    expect(screen.getByText("2.6.2")).toBeInTheDocument()
     expect(screen.getByText("John is running")).toBeInTheDocument()
     expect(screen.getByText("on this computer")).toBeInTheDocument()
   })

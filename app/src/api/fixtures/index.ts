@@ -36,7 +36,7 @@ export const pairing: Pairing = {
 
 export const me: Me = {
   schema: 1,
-  app_version: "1.1.0",
+  app_version: "2.6.2",
   build: "c3c559e94f4a",
   zone: "Europe/Brussels",
   language: "en",

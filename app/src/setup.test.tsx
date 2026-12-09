@@ -344,8 +344,8 @@ describe("the other confirmed routes open the card with one plain sentence", () 
   test("Update", async () => {
     mockApi(held)
     renderApp("#/more/setup/update")
-    fireEvent.click(await screen.findByRole("button", { name: "Update to 1.2.0" }))
-    expect(await screen.findByTestId("confirmation-card")).toHaveTextContent("Update John AI from 1.1.0 to 1.2.0")
+    fireEvent.click(await screen.findByRole("button", { name: "Update to 2.7.0" }))
+    expect(await screen.findByTestId("confirmation-card")).toHaveTextContent("Update John AI from 2.6.2 to 2.7.0")
     expect(screen.getByTestId("held-what")).toHaveTextContent("downloads the new version")
   })
 
@@ -353,7 +353,7 @@ describe("the other confirmed routes open the card with one plain sentence", () 
     vi.useFakeTimers({ toFake: ["setInterval"] }) // the 5 s poll is fake; waitFor keeps real timers
     const { calls } = mockApi(held)
     renderApp("#/more/setup/update")
-    await screen.findByRole("button", { name: "Update to 1.2.0" })
+    await screen.findByRole("button", { name: "Update to 2.7.0" })
     const reads = () => calls.filter((c) => c.path === "/setup/update" && c.method === "GET").length
     expect(reads()).toBe(1)
     act(() => {
@@ -429,7 +429,7 @@ describe("AUDIT6 B4/B5: the maintenance buttons say what they did", () => {
   test("Update: Check again then shows when it was checked", async () => {
     mockApi(held)
     renderApp("#/more/setup/update")
-    await screen.findByRole("button", { name: "Update to 1.2.0" })
+    await screen.findByRole("button", { name: "Update to 2.7.0" })
     expect(screen.queryByText(/^Checked at /)).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Check again" }))
     expect(await screen.findByText(/^Checked at \d{2}:\d{2}/)).toBeInTheDocument()
