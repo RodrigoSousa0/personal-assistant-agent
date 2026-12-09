@@ -25,7 +25,6 @@ __all__ = [
     "HIDDEN_VERBS",
     "SHELL_ONLY",
     "ProgramParser",
-    "developer_rows",
     "help_rows",
     "john_help",
 ]
@@ -36,8 +35,7 @@ EXIT_CODES_LINE = (
     "130 stopped with Ctrl-C."
 )
 
-# Verbs `john --help` leaves out: setup and plumbing that `pa --help` lists. `probe` and `eval` are
-# not here: they have their own "Developer" group (D4.17c).
+# Verbs `john --help` leaves out: setup, plumbing and developer tools that `pa --help` lists.
 HIDDEN_VERBS = frozenset(
     {
         "google",
@@ -50,6 +48,8 @@ HIDDEN_VERBS = frozenset(
         "connect",
         "workflow",
         "fixture",
+        "probe",
+        "eval",
     }
 )
 
@@ -64,8 +64,6 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
     ("logs", "", "Recent activity: what ran and what changed"),
     ("task", "export <task>", "Save one task's proof page: asked, approved, sent"),
     ("pairing", "list | approve", "Approve the Telegram account that asked"),
-    ("sources", "[<action>]", "Which WhatsApp chats are read; show, test, disconnect"),
-    ("mcp", "add <name> -- <cmd>", "Add an MCP server (shell only)"),
     ("service", "<action>", "Windows autostart: install, status, uninstall"),
     ("update", "[--check]", "Update John AI to the newest version"),
     ("uninstall", "", "Remove John AI from this computer (your data stays)"),
@@ -75,31 +73,7 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
 # session's.
 SESSION_ONLY = frozenset({"clear", "quit", "skin", "theme"})
 SET_UP_GROUP = "Set up, run and help"
-DEVELOPER_GROUP = "Developer"
-# Measuring the local model, checking the Claude API and the owner's accounts, and running the
-# evaluation harness: for whoever builds John AI. A summary may continue on further lines (after a
-# newline). The probe names come from `pa.app`, so the help cannot drift from what exists.
 MAX_HELP_WIDTH = 80
-_FIRST_PROBES = ("tokens", "tools", "runtime", "context", "thinking")  # the order people know
-
-
-def developer_rows() -> list[tuple[str, str, str]]:
-    from pa import app
-
-    model = [p for p in _FIRST_PROBES if p in app.PROBES]
-    model += [p for p in app.PROBES if p not in model]
-    accounts = [*app.LIVE_PROBES, app.WHATSAPP_PROBE]
-    lines = textwrap.wrap(", ".join(model), 52)
-    lines.append(f"{app.CLAUDE_PROBE}: checks the Claude API; it costs money and asks first")
-    lines.append(f"{', '.join(accounts)}: read your own accounts once")
-    return [
-        ("probe", "<name>", "\n".join(["Measure the local model and runtime", *lines])),
-        (
-            "eval",
-            "<command>",
-            "Run the evaluation harness\nvalidate, dev-report, run, freeze-sut ...",
-        ),
-    ]
 
 
 _OPTIONS = (
@@ -132,7 +106,6 @@ def help_rows() -> list[tuple[str, list[tuple[str, str, str]]]]:
         elif rows:
             groups.append((group, rows))
     groups.append((SET_UP_GROUP, [*SHELL_ONLY, *session_rows]))
-    groups.append((DEVELOPER_GROUP, developer_rows()))
     return groups
 
 

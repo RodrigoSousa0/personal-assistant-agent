@@ -259,38 +259,30 @@ def test_one_cut_group_keeps_its_explanation() -> None:
     assert "+3 more. john tasks --all lists every task." in only_open
 
 
-# --- 7. john --help lists the probes that exist -------------------------------------------------
+# --- 7. the probe help lists the probes that exist ----------------------------------------------
 
 
-def _developer_group(text: str) -> list[str]:
-    lines = text.splitlines()
-    start = lines.index("Developer") + 1
-    end = next(i for i in range(start, len(lines)) if lines[i] == "")
-    return lines[start:end]
+def _probe_help(capsys: pytest.CaptureFixture[str]) -> str:
+    """`john probe --help`: argparse prints the names from the registry, so it cannot drift."""
+    with pytest.raises(SystemExit):
+        app.main(["probe", "--help"], prog="john")
+    return " ".join(capsys.readouterr().out.split())
 
 
-def test_the_help_names_every_probe_that_exists() -> None:
-    group = " ".join(_developer_group(parser.john_help()))
+def test_the_probe_help_names_every_probe_that_exists(capsys: pytest.CaptureFixture[str]) -> None:
+    text = _probe_help(capsys)
     names = (*app.PROBES, *app.LIVE_PROBES, app.WHATSAPP_PROBE, app.CLAUDE_PROBE)
-    missing = [name for name in names if not re.search(rf"\b{name}\b", group)]
+    missing = [name for name in names if not re.search(rf"\b{name}\b", text)]
     assert not missing, missing
 
 
-def test_the_help_says_what_the_costly_and_account_probes_do() -> None:
-    group = " ".join(line.strip() for line in _developer_group(parser.john_help()))
-    assert re.search(r"claude: checks the Claude API; it costs money and asks first", group)
-    assert "gmail, calendar, whatsapp: read your own accounts once" in group
+def test_pa_help_says_the_costly_probe_asks_first() -> None:
+    text = " ".join(app.build_parser("pa").format_help().split())
+    assert f"`{app.CLAUDE_PROBE}` checks the Claude API (asks first)" in text
 
 
 def test_every_line_of_the_help_fits_80_columns() -> None:
     assert all(len(line) <= 80 for line in parser.john_help().splitlines())
-
-
-def test_a_probe_the_help_does_not_name_fails_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The test above reads the registry, so a new probe fails it until the help names it."""
-    monkeypatch.setattr(app, "PROBES", (*app.PROBES, "newprobe"))
-    group = " ".join(_developer_group(parser.john_help()))
-    assert "newprobe" in group, "the help is built from pa.app, so it cannot drift"
 
 
 # --- 8. the gallery shows the hosted provider too ----------------------------------------------

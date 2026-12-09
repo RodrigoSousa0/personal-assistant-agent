@@ -104,17 +104,15 @@ def test_a_developer_verb_is_not_suggested_to_a_john_user(
 # --- developer commands under john (D4.17c) -------------------------------------------------------
 
 
-def test_probe_and_eval_are_a_developer_section_of_the_help_not_hidden() -> None:
-    assert "probe" not in HIDDEN_VERBS and "eval" not in HIDDEN_VERBS
-    groups = dict(help_rows())
-    assert [verb for verb, _, _ in groups["Developer"]] == ["probe", "eval"]
-    assert list(groups)[-1] == "Developer"  # after the person's own groups
+def test_probe_and_eval_are_developer_tools_pa_lists_and_john_help_leaves_out() -> None:
+    assert {"probe", "eval"} <= HIDDEN_VERBS
+    assert "Developer" not in dict(help_rows())
     text = john_help()
-    head, _, developer = text.partition("\nDeveloper\n")
-    assert "probe" not in head and "eval" not in head  # not mixed into the groups above
-    for name in ("tokens", "tools", "runtime", "context", "thinking"):
-        assert name in developer.split("Options")[0]
+    assert "probe" not in text and "eval" not in text
     assert max(len(line) for line in text.splitlines()) <= 80 and text.isascii()
+    pa_help = app.build_parser("pa").format_help()
+    assert "probe" in pa_help and "eval" in pa_help  # still listed for the developer
+    assert {"probe", "eval"} <= registered("john")  # and still run under john
 
 
 def test_john_eval_hands_the_rest_of_the_line_to_the_harness_in_its_own_process(

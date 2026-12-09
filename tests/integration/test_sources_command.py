@@ -196,7 +196,7 @@ def test_exclude_with_forget_erases_what_was_read_from_that_chat_only(rig: Rig) 
 
 
 def test_the_help_lists_sources_for_the_owner() -> None:
-    assert "sources" in john_help() and "Which WhatsApp chats are read" in john_help()
+    assert "  sources [source]" in john_help()  # the session's row; one row per verb
 
 
 def test_the_exclude_help_names_the_flag_that_erases_and_the_run_it_needs_stopped(
