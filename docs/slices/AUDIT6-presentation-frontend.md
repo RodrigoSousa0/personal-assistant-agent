@@ -120,3 +120,50 @@ Checked and fine: Claude API failures reach the owner as plain typed sentences (
 budget, unreachable, rate) with no fallback to the other provider; the app server answers a
 generic `failed` with no traceback; Telegram refusals never echo an exception; the g2 replay shows
 no dispatch before approval and a replayed approval refused.
+
+## Telegram texts
+
+Every text the owner sees in Telegram during the demo, rendered from the real code paths, is in
+[AUDIT6/telegram-texts.md](AUDIT6/telegram-texts.md). Fixed: `/status` counted a suggestion as
+an open task (now agrees with `/tasks`); `/status` showed `source_unavailable` for a failing source
+(now in words); a short reply showed literal backticks. No parse mode is ever sent, times are
+Brussels, nothing claims a booking. Note for the presenter: the flagship sends **two** Telegram
+messages, the new-task notice (with its buttons) and then the prepared notice with the options.
+
+## Before you present (the owner, by hand)
+
+1. **Pull and restart.** `git pull` (or `john update` the day before, never on the day), then start
+   `john run` once and let it finish its first start.
+2. **Start `john run` from a visible terminal**, not from the desktop app: Ctrl-C there is the
+   clean stop. A run the desktop app started hidden survives tray Quit.
+3. **Flight search on, the day before:** `john onboard travel --flow advanced` (home airport
+   `BRU`), then `john workflow seed flights --approve`. Edge must be installed.
+4. **Use the scripted flagship message exactly:** a second phone writes "Vens passar o Natal a
+   Lisboa? Chegamos dia 20 de dezembro." in a selected WhatsApp chat, and you answer "Sim!" from
+   your own phone (or `/accept` the task in Telegram). The synthetic site answers only Brussels
+   to Lisbon on 20 December 2026, so it must happen before that day.
+5. **After editing `.env`, run `john status`.** Whole numbers only for `PA_RUN_*_INTERVAL_S`;
+   `PA_MODE` is `personal` or `fixture`. A bad value now gives one `invalid_input` line naming the key.
+6. **Tidy what is on the projector:** Not needed on newsletter and policy-update suggestions, and
+   `john sources exclude-sender <address>` for their senders (see S9); `/forget` with its dry run
+   in Memory.
+7. **Leho:** if Setup > Sites says "The page changed", do not show it live. Save the Leho start
+   page (Ctrl+S, "Webpage, complete") after the demo, so the reader can be written from it (S11).
+8. **Warm the model:** `john doctor --load` just before, or `OLLAMA_KEEP_ALIVE=-1`. On Claude,
+   check the credit and the stored key first.
+9. **Mind the question cap** (20 an hour, `PA_ASK_RATE_PER_HOUR`); rehearsal turns count.
+10. **Fallback:** keep `http://localhost:5173/?fixtures=all` (or the `npm run build:demo` file)
+    open in a tab; the Christmas task there shows the same flight screen.
+
+## Summary
+
+Fixed in this session and merged on `main`: MEMUI and APPFIX finished and merged; eighteen
+frontend findings and twelve system risks addressed (tables above), each with tests; the
+Telegram texts reviewed and three fixed; `john --help` shortened by the cleanup (developer
+verbs hidden, `docs/superpowers` and old explainers moved under `docs/delivery/archive/`).
+
+Remains, by decision or for lack of the owner's data: the Gmail automated-mail flag (S9, needs a
+core type, a migration and a GPU-measured prompt); duplicate suggestions across different email
+threads (S10); the real Leho selectors (S11, needs the saved page); a fixture flight site that
+answers any date (S2); `john update` not refusing while `john run` runs (S12); a stop button for
+a hidden run (S7, documented instead). Nothing here was checked against the live install.
