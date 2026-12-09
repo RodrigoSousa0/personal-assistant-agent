@@ -174,7 +174,7 @@ const tripDetail: TaskDetail = {
     evidence_count: 2,
     first_seen: "2026-11-20T21:14:09Z",
     next_step: "Look at the three flights John found and book the one you like yourself.",
-    waiting_on: [{ action: "Move a calendar event", state: "awaiting_approval" }],
+    waiting_on: [],
     revision: 2,
     texts_dropped: true,
   },
@@ -204,26 +204,8 @@ const tripDetail: TaskDetail = {
       flight("2026-12-23T06:15:00Z", "2026-12-23T09:05:00Z", 12800, 0, "Demo Wings", "Cabin bag 10 kg", true),
     ],
   },
-  actions: [
-    {
-      id: "act_demo03",
-      label: "Add a calendar event",
-      state: "unknown",
-      outcome: "unknown",
-      at: "2026-11-22T10:05:00Z",
-      receipt: null,
-      payload_hash: `sha256:${"a1".repeat(32)}`,
-    },
-    {
-      id: "act_demo04",
-      label: "Move a calendar event",
-      state: "known_not_sent",
-      outcome: "known_not_sent",
-      at: "2026-11-22T10:09:00Z",
-      receipt: null,
-      payload_hash: `sha256:${"b2".repeat(32)}`,
-    },
-  ],
+  // Only Suggested: nothing was tried yet, so no action and nothing waits on an approval.
+  actions: [],
 }
 
 function plainDetail(t: Task, reason: string): TaskDetail {
@@ -357,7 +339,7 @@ export const memory: Memory = {
       id: "f2",
       subject: "Alex",
       predicate: "preference.travel.max_price",
-      value: "120.00 EUR",
+      value: "130.00 EUR",
       valid_from: "2026-11-15T21:00:00Z",
       valid_to: null,
       valid_label: null,
@@ -558,7 +540,7 @@ function statusFor(seed: Seed): Status {
   const proposed = seed.tasks.tasks.filter((t) => t.state === "proposed").length
   return {
     ...live(status),
-    tasks: { ...status.tasks, open: seed.tasks.tasks.length - proposed, proposed, approvals: seed.inbox.items.length },
+    tasks: { ...status.tasks, open: seed.tasks.tasks.length - proposed, proposed, approvals: seed.inbox.items.length + seed.confirmations.items.length },
   }
 }
 
@@ -643,7 +625,11 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
       return ok(toolAnswer(text) ?? (task ? answers.command : text.startsWith("/") ? { ...answers.command, reply: "Done." } : fixtureQuestion(text)))
     }
     if (clean.endsWith("/code")) return ok(codeAnswer)
-    if (clean.startsWith("/approvals/")) return ok({ schema: 1, action_id: "act_demo01", state: "ready", repeated: false, reply: "Approved." })
+    if (clean.startsWith("/approvals/")) {
+      // "No" on the card must not answer "Approved." (the app's own wording for each).
+      const denied = clean.endsWith("/deny")
+      return ok({ schema: 1, action_id: "act_demo01", state: denied ? "denied" : "ready", repeated: false, reply: denied ? "Not approved." : "Approved." })
+    }
     if (clean.startsWith("/confirmations/")) return ok({ schema: 1, id: "cnf", outcome: "done", repeated: false, reply: "Done." })
     if (clean === "/devices/pairing") return ok(pairing)
     if (clean === "/pair") return ok({ schema: 1, device_id: "dev_new01", token: "tok_fixture" })

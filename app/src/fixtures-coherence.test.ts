@@ -49,7 +49,9 @@ describe("demo bundle", () => {
     const inbox = get<Inbox>("/inbox")
     expect(status.tasks.open).toBe(tasks.filter((t) => t.state !== "proposed").length)
     expect(status.tasks.proposed).toBe(tasks.filter((t) => t.state === "proposed").length)
-    expect(status.tasks.approvals).toBe(inbox.items.length)
+    // The approvals waiting are the inbox's plus the confirmations Today shows.
+    const held = get<{ items: unknown[] }>("/confirmations")
+    expect(status.tasks.approvals).toBe(inbox.items.length + held.items.length)
   })
 
   test("Sources and Status name the same sign-in command, and it is one the CLI has", () => {

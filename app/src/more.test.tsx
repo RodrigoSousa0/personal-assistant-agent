@@ -66,7 +66,7 @@ describe("More", () => {
     expect(within(block).getByText("How John was tested")).toBeInTheDocument()
     expect(within(block).getByText("29 of 30 runs valid")).toBeInTheDocument()
     expect(within(block).getByText("18 of 20")).toBeInTheDocument()
-    expect(within(block).getByText("n/a")).toBeInTheDocument() // denominator 0 is never 0 percent
+    expect(within(block).getByText("No such cases in this test")).toBeInTheDocument() // denominator 0 is never 0 percent
     first.unmount()
 
     mockApi({ "/status": ok({ ...status, evidence: undefined }) })

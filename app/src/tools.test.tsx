@@ -147,7 +147,7 @@ describe("the Tools screen", () => {
     fireEvent.click(bills)
     const card = await within(section("Skills John can use")).findByTestId("confirmation-card")
     expect(card).toHaveTextContent("Turn on the skill")
-    expect(within(card).getByText("bill-reminders")).toBeInTheDocument()
+    expect(within(card).getByText("Bill reminders")).toBeInTheDocument()
     expect(card).not.toHaveTextContent("trusted sites")
     expect(posts(calls)).toHaveLength(1)
     expect(bills).toHaveAttribute("aria-checked", "false")

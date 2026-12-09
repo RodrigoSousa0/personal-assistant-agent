@@ -60,8 +60,8 @@ interface Spec {
 }
 
 // Open tasks: every state and kind, short and long titles, three languages.
-const open: Spec[] = [
-  { id: "obl_s01", state: "proposed", kind: "travel", title: "Weekend in Ghent with the cousins", due: 12, quote: ["WhatsApp, Cousins", "zullen we in januari een weekend naar Gent?", 2], prep: "Two hotels near the Korenmarkt have rooms for that weekend.", next: "Accept it, and John looks at train times." },
+const openSpecs: Spec[] = [
+  { id: "obl_s01", state: "proposed", kind: "travel", title: "Weekend in Ghent with the cousins", due: 12, quote: ["WhatsApp, Cousins", "zullen we in januari een weekend naar Gent?", 2], prep: "Two hotels near the Korenmarkt have rooms for that weekend.", next: "Track it, and John looks at train times." },
   { id: "obl_s02", state: "proposed", kind: "other", title: "Antwoord aan de buren over de haag", due: null, quote: ["WhatsApp, Buren", "Mogen we de haag volgende week snoeien? Laat je iets weten?", 1] },
   { id: "obl_s03", state: "proposed", kind: "bill", title: "Pay the gym fee", due: 3, quote: ["Gmail", "Your December membership fee is due.", 1] },
   { id: "obl_s04", state: "proposed", kind: "meeting", title: "Coffee with Sam about the internship", due: 2, uncertain: true, quote: ["Telegram, Sam", "coffee one of these days? want to hear about the internship", 0] },
@@ -115,6 +115,13 @@ export function buildSeed(now: number, base: SeedBase): Seed {
   const date = (days: number) => at(days).slice(0, 10)
   const soon = (minutes: number) => iso(now + minutes * 60_000)
 
+  // "in januari" is a January date whenever the sample is opened: the next 17 January (this year's
+  // while it is still January and not past), never a due that disagrees with the quote.
+  const nowDate = new Date(now)
+  const janYear = nowDate.getUTCMonth() === 0 && nowDate.getUTCDate() < 17 ? nowDate.getUTCFullYear() : nowDate.getUTCFullYear() + 1
+  const daysToJanuary = Math.round((Date.UTC(janYear, 0, 17) - dayStart) / 86_400_000)
+  const open = openSpecs.map((s) => (s.id === "obl_s01" ? { ...s, due: daysToJanuary } : s))
+
   const toTask = (s: Spec): Task => ({
     id: s.id,
     handle: handleOf(s.id),
@@ -142,7 +149,7 @@ export function buildSeed(now: number, base: SeedBase): Seed {
       ...(s.more ? [{ at: at(-s.quote[2] + 1, 8, 3), revision: 2, state: "active", reason: "linked" }] : []),
       ...(s.snoozed ? [{ at: at(-2, 20, 0), revision: 3, state: "active", reason: "snoozed" }] : []),
       ...(s.state === "closed" ? [{ at: at(-1, 10, 0), revision: 4, state: "closed", reason: "owner_done" }] : []),
-      ...(s.state === "cancelled" ? [{ at: at(-15, 10, 0), revision: 2, state: "cancelled", reason: "dismissed" }] : []),
+      ...(s.state === "cancelled" ? [{ at: at(-15, 10, 0), revision: 2, state: "cancelled", reason: "owner_dismissed" }] : []),
     ].reverse()
     const actions: TaskAction[] = (s.acts ?? []).map(([label, outcome, receipt], i) => ({
       id: `act_${s.id.slice(4)}_${i}`,
@@ -216,7 +223,7 @@ export function buildSeed(now: number, base: SeedBase): Seed {
     { id: "act_s03", preview: "Add 'Parent evening' to your calendar for tomorrow 19:00", expires_at: soon(52), line_available: true },
   ]
   const approvalCards: Record<string, ApprovalCardData> = { [base.approvalCard.action_id]: base.approvalCard }
-  const card = (id: string, label: string, task_id: string, words: string, quoted: string, hash: string, expires: string) => {
+  const card = (id: string, label: string, task_id: string, words: string, quoted: string, hash: string, expires: string, origin: "third_party" | "model" = "third_party") => {
     approvalCards[id] = {
       schema: 1,
       action_id: id,
@@ -224,13 +231,13 @@ export function buildSeed(now: number, base: SeedBase): Seed {
       task_id,
       preview: [
         { t: "fixed", origin: null, text: words, altered: false },
-        { t: "quoted", origin: "third_party", text: quoted, altered: false },
+        { t: "quoted", origin, text: quoted, altered: false },
       ],
       payload_hash: `sha256:${hash.repeat(32)}`,
       expires_at: expires,
     }
   }
-  card("act_s02", "Send a message", "obl_a04", "Send to Lotte: ", "Ik breng de boormachine zaterdag terug.", "d4", soon(3))
+  card("act_s02", "Send a message", "obl_a04", "Send to Lotte: ", "Ik breng de boormachine zaterdag terug.", "d4", soon(3), "model")
   card("act_s03", "Add a calendar event", "obl_a06", "Add to your calendar tomorrow 19:00: ", "Parent evening, room 2.14", "e5", soon(52))
 
   const confirmations: Confirmations = {
@@ -359,18 +366,13 @@ export function buildSeed(now: number, base: SeedBase): Seed {
     facts: [
       ...base.memory.facts,
       fact("f4", "Alex", "preference.travel.departure_airport", "BRU", 25, [from(APP, 25)], { authority: "owner" }),
-      fact("f5", "Alex", "preference.travel.max_stops", "direct", 25, [from(APP, 25)], { authority: "owner", superseded_count: 2 }),
-      fact("f6", "Statistics report", "deadline.due", "2026-12-11", 6, [from(THEIR_MAIL, 6)], {
+      fact("f5", "Alex", "preference.travel.max_stops", "one stop at most", 25, [from(APP, 25)], { authority: "owner", superseded_count: 2 }),
+      fact("f6", "Statistics report", "deadline.due", date(1), 6, [from(THEIR_MAIL, 6)], {
         valid_from: null,
-        valid_to: "2026-12-11",
+        valid_to: date(1),
       }),
       fact("f7", "Noor", "project.membership", "Thesis reading group", 9, [from(THEIR_WA, 9)]),
       fact("f8", "Alex", "style.greeting", "Short replies, no emoji", 14, [from(TG, 14)], { authority: "owner" }),
-      fact("f9", "Porto weekend", "obligation.travel.when", "Christmas", 4, [from(MY_WA, 4)], {
-        status: "uncertain",
-        valid_from: null,
-        valid_label: "Christmas",
-      }),
     ],
     digest: [
       ...base.memory.digest,
@@ -379,15 +381,14 @@ export function buildSeed(now: number, base: SeedBase): Seed {
       line("d6", "person", "Jonas", 29, from(MY_WA, 29), { relation: "friend" }),
       line("d13", "person", "Mara", 5, from(THEIR_MAIL, 5)),
       line("d14", "person", "Pieter", 40, from(THEIR_MAIL, 40), { relation: "colleague", about: "Dr. at the thesis office", linked: ["d15"] }),
-      line("d7", "person", "Inês", 30, from(THEIR_WA, 30), { relation: "family", about: "Cousin in Porto", linked: ["d9"] }),
+      line("d7", "person", "Inês", 30, from(THEIR_WA, 30), { relation: "family", about: "Cousin in Porto" }),
       line("d8", "plan", "Reading group meets at the library", 2, from(THEIR_WA, 2), { when: "Thursday 19:00", with_whom: "Noor", linked: ["d4"] }),
-      line("d9", "plan", "Weekend in Porto with Inês", 4, from(MY_WA, 4), { when: "Christmas", with_whom: "Inês", linked: ["d7"] }),
       line("d10", "owner_fact", "Works three evenings a week at the bike shop", 16, from(MY_WA, 16)),
       line("d11", "preference", "Prefers voice notes to long messages", 7, from(THEIR_WA, 7)),
       line("d12", "plan", "Landlord visits the flat to check the boiler", 3, from(THEIR_MAIL, 3), { when: "Tuesday 10:00", with_whom: "the landlord" }),
       line("d15", "plan", "Thesis defence rehearsal", 40, from(THEIR_MAIL, 40), { when: "Last month", with_whom: "Pieter", linked: ["d14"] }),
     ],
-    digest_total: base.memory.digest.length + 12,
+    digest_total: base.memory.digest.length + 11,
     skills: [
       ...base.memory.skills,
       { name: "weekly-review", state: "on", learned_at: at(-9, 20, 0) },

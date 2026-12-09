@@ -25,9 +25,9 @@ describe("Task detail", () => {
     // What John prepared is shown beside the next step that points at it (D17), and in the story.
     expect(within(screen.getByTestId("next-prepared")).getByText(/1\. Brussels to Lisbon, 22 Dec 21:05/)).toBeInTheDocument()
     expect(within(screen.getByTestId("task-story")).getByText(/Three flights found, nothing booked/)).toBeInTheDocument()
-    // Outcomes in words, and no retry control anywhere.
-    expect(screen.getAllByText("Not sent").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("John couldn't confirm this went through. Check your calendar.").length).toBeGreaterThan(0)
+    // A task that is only Suggested has tried nothing: no outcome, no waiting line.
+    expect(screen.queryByText("Not sent")).toBeNull()
+    expect(screen.queryByText("John couldn't confirm this went through. Check your calendar.")).toBeNull()
     expect(screen.queryByRole("button", { name: /retry|try again|resend/i })).toBeNull()
     // No identifier on screen: the hash handle is shown only inside a command line.
     expect(screen.queryByText("#3f2a9c")).toBeNull()
@@ -114,7 +114,7 @@ describe("Memory", () => {
     // The "read N messages in this chat" line belongs where a chat is in view, not here.
     expect(screen.queryByText(/messages in this chat/)).toBeNull()
     expect(screen.getByText("Trip preps")).toBeInTheDocument()
-    expect(screen.getByText("Flight budget: 120.00 EUR")).toBeInTheDocument()
+    expect(screen.getByText("Flight budget: 130.00 EUR")).toBeInTheDocument()
     expect(screen.getByText("Dinner at Mum's on Sunday")).toBeInTheDocument()
   })
 
