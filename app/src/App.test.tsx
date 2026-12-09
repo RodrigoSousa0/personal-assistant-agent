@@ -152,7 +152,7 @@ describe("More", () => {
   test("What John did lists runs in plain words", async () => {
     mockApi()
     renderApp("#/more/agents")
-    await screen.findByRole("link", { name: "Open the task" })
+    await screen.findAllByRole("link", { name: /^Open the task: / })
     // Today's counts and the runs list use the same plain role names.
     for (const name of [
       "Read a new message",
@@ -171,7 +171,7 @@ describe("More", () => {
     expect(screen.getAllByText(/on Claude/).length).toBeGreaterThan(0)
     expect(screen.getByText("Ran out of steps")).toBeInTheDocument()
     expect(screen.getAllByText("Finished").length).toBeGreaterThan(0)
-    const link = screen.getByRole("link", { name: "Open the task" })
+    const link = screen.getAllByRole("link", { name: /^Open the task: / })[0]
     expect(link).toHaveAttribute("href", "#/tasks/obl_trip01")
     expect(document.body.textContent).not.toMatch(/\bep_|specialist|owner_facts/)
   })

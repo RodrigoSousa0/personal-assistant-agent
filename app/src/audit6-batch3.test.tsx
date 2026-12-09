@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, test, vi } from "vitest"
-import { status } from "@/api/fixtures"
+import { agents, status } from "@/api/fixtures"
 import { failure, mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
 // AUDIT6 batch 3: the last frontend findings before the live presentation.
@@ -96,5 +96,20 @@ describe("copy button", () => {
     await open()
     expect(await screen.findByText("Could not copy. Select the text instead.")).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByText("Copied.")).toBeNull())
+  })
+})
+
+describe("What John did", () => {
+  test("every Open the task link has its own name and keeps the visible text", async () => {
+    // Three runs of the same role on one task: only the run itself tells the links apart.
+    const run = agents.runs[0]!
+    const runs = [0, 1, 2].map((n) => ({ ...run, id: `ep_x${n}`, task_id: "obl_trip01", started_at: `2026-11-2${n}T09:00:00Z` }))
+    mockApi({ "/agents": ok({ ...agents, runs }) })
+    renderApp("#/more/agents")
+    const links = await screen.findAllByRole("link", { name: /^Open the task: / })
+    expect(links).toHaveLength(3)
+    const names = links.map((a) => a.getAttribute("aria-label"))
+    expect(new Set(names).size).toBe(names.length)
+    for (const a of links) expect(a).toHaveTextContent("Open the task")
   })
 })

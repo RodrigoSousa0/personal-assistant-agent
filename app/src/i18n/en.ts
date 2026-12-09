@@ -61,6 +61,7 @@ export const en = {
   kindMeeting: "Meeting",
   kindOther: "Other",
   openTask: "Open the task",
+  openTaskNamed: "Open the task: {title}",
   task: "Task",
 
   // task detail
