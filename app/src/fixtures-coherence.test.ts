@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { fixtureRoute } from "@/api/fixtures"
-import type { Inbox, Sources, Status, Tasks, TurnsPage } from "@/api/types"
+import type { Inbox, Sources, Status, Task, Tasks, Today, TurnsPage } from "@/api/types"
+import { groupTasks } from "@/lib/today"
 
 // AUDIT6: the `?fixtures=all` demo bundle must tell one story: times in the right order around
 // now, the same counts everywhere, one real command, and a chat history that ends.
@@ -57,5 +58,20 @@ describe("demo bundle", () => {
     expect(second.turns.length).toBeGreaterThan(0)
     const shown = new Set(first.turns.map((t) => t.turn_id))
     for (const turn of second.turns) expect(shown.has(turn.turn_id)).toBe(false)
+  })
+})
+
+describe("overdue", () => {
+  test.each(["2026-12-09T03:00:00Z", "2026-12-09T23:30:00Z"])("no past-due task is grouped under Later (%s)", (instant) => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date(instant))
+    const tasks = get<Tasks>("/tasks").tasks
+    const groups = groupTasks(tasks, get<Today>("/today"))
+    const later = groups.find((g) => g.name === "later")?.tasks ?? []
+    const now = Date.now()
+    const past = (t: Task) => t.due !== null && (t.due.length === 10 ? t.due < new Date(now).toISOString().slice(0, 10) : Date.parse(t.due) < now)
+    expect(later.filter(past).map((t) => t.title)).toEqual([])
+    const overdue = groups.find((g) => g.name === "overdue")?.tasks.map((t) => t.title) ?? []
+    expect(overdue).toContain("Hand in the project report")
   })
 })

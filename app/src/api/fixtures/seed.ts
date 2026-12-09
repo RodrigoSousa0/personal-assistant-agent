@@ -192,7 +192,10 @@ export function buildSeed(now: number, base: SeedBase): Seed {
 
   const item = (text: string, task_id: string | null = null, when: string | null = null): TodayItem => ({ text, task_id, action_id: null, at: when })
   const byId = (id: string) => allTasks.find((t) => t.id === id)?.title ?? null
-  const overdue = ["obl_a01", "obl_b02", "obl_a04"].map((id) => item(byId(id) ?? "", id))
+  // Every open task whose due is past: a date-only due is late once its day is over, an instant
+  // once it has passed. Listing them all keeps Today and the Tasks groups telling one story.
+  const pastDue = (t: Task) => t.due !== null && (t.due.length === 10 ? t.due < date(0) : Date.parse(t.due) < now)
+  const overdue = allTasks.filter((t) => t.state !== "proposed" && pastDue(t)).map((t) => item(t.title ?? "", t.id))
   const dueToday = ["obl_bill01", "obl_a12", "obl_den01"].map((id) => item(byId(id) ?? "", id))
 
   // A full day on the calendar, from the school run to football.
