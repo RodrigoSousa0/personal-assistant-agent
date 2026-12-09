@@ -706,6 +706,12 @@ def memory(d: ViewDeps) -> dict[str, object]:
     digest_labels = label_sources(
         d.store, d.ctx, {f"event:{event}" for i in items for event in i.derived_from}
     )
+    # Two lines are linked when they cite a common source event: structure only, never names.
+    # Ids are those of this response (items is the whole 500-line read), so none dangles.
+    by_event: dict[str, list[str]] = {}
+    for i in items:
+        for event in i.derived_from:
+            by_event.setdefault(str(event), []).append(short_id(i.note_id))
     digest = [
         {
             "id": short_id(i.note_id),
@@ -714,6 +720,15 @@ def memory(d: ViewDeps) -> dict[str, object]:
             "relation": None if i.relation is None else i.relation.value,
             "when": _text(i.when, 60, hidden),
             "with_whom": _text(i.with_whom, 60, hidden),
+            "about": _text(i.about, 60, hidden),
+            "linked": sorted(
+                {
+                    other
+                    for event in i.derived_from
+                    for other in by_event[str(event)]
+                    if other != short_id(i.note_id)
+                }
+            )[:20],
             "from_owner": i.from_owner,
             "recorded_at": _utc_text(i.recorded_at),
             "sources": _origins([digest_labels[f"event:{e}"] for e in i.derived_from], hidden),

@@ -1617,6 +1617,8 @@ def _chat_note_row(entry: DigestEntry) -> tuple[str, tuple[str, ...]]:
         parts.append(f"when: {untrusted(entry.when, CHAT_NOTE_SHORT_CHARS)}")
     if entry.with_whom:
         parts.append(f"with: {untrusted(entry.with_whom, CHAT_NOTE_SHORT_CHARS)}")
+    if entry.about:
+        parts.append(f"about: {untrusted(entry.about, CHAT_NOTE_SHORT_CHARS)}")
     parts.append("cites an owner message" if entry.from_owner else "from a chat")
     parts.append(f"kept {entry.recorded_at.astimezone(_ZONE):%Y-%m-%d}")
     # The `memory_item` precedent: the note and some of its sources, so erasing any of them (or

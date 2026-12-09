@@ -20,8 +20,11 @@ module only exposes the typed fields (`kind` and `relation` are closed sets, the
 kind): for a `person` the name, for every other kind the `text`, lowercased, without accents or
 punctuation, words joined by `-`, cut to 40 characters and followed by 8 hex characters of the
 hash of the whole normalised form (so a cut or a non-Latin script cannot make two things one). A
-new item with the key of a stored one *updates* it (the newer wording wins, a person's relation
-included) and the line keeps the union of both sources. Erasing any one source then removes the
+new item with the key of a stored one *updates* it (the newer wording wins) and the line keeps
+the union of both sources. A person is the exception for the two optional facts: a newer `about`
+replaces the stored one only when it is not empty, and a newer relation only when it is not
+`other` (or none is stored), so a later message that says less never erases what an earlier one
+said. Erasing any one source then removes the
 line: it may carry words from that source, and the text it came from is already gone, so it cannot
 be rewritten. That is the conservative side of "forget this chat".
 
@@ -37,9 +40,12 @@ line: it only adds its sources, so a contact cannot change what the owner said.
 **One chat cannot crowd out another.** A chat may hold `MAX_ITEMS_PER_CHAT` lines; past that, or
 when the digest as a whole is full, the chat's own least recently used lines go first.
 
-Line format: six fields separated by `|`: `kind|text|relation|when|with_whom|from_owner` (`1` or
-`0`; no padding, so the trimmed text of a note cannot lose an empty last field). A `|`
-inside a value becomes `/`, so a value cannot add a field.
+Line format: seven fields separated by `|`:
+`kind|text|relation|when|with_whom|from_owner|about` (`from_owner` is `1` or `0`; `about` is the
+person's role or how the owner knows them, empty for any other kind). `from_owner` stays in
+position 6 so the last field can be empty without padding. Lines an older version wrote have six
+fields and decode with no `about`. A `|` inside a value becomes `/`, so a value cannot add a
+field.
 """
 
 from __future__ import annotations
@@ -49,7 +55,7 @@ import re
 import sqlite3
 import unicodedata
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 
@@ -123,6 +129,7 @@ class DigestFields:
     relation: Relation | None = None
     when: str | None = None
     with_whom: str | None = None
+    about: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +153,7 @@ class DigestEntry:
     relation: Relation | None
     when: str | None
     with_whom: str | None
+    about: str | None
     derived_from: tuple[EventId, ...]
     recorded_at: datetime
     from_owner: bool = False
@@ -177,6 +185,7 @@ def encode_line(fields: DigestFields, *, from_owner: bool = False) -> str:
         _clean(fields.when, MAX_SHORT_CHARS) if is_plan else "",
         _clean(fields.with_whom, MAX_SHORT_CHARS) if is_plan else "",
         "1" if from_owner else "0",
+        _clean(fields.about, MAX_SHORT_CHARS) if fields.kind is DigestKind.PERSON else "",
     )
     return SEPARATOR.join(parts)
 
@@ -194,15 +203,27 @@ def canonical_key(fields: DigestFields) -> str:
 
 def _decode(line: str) -> tuple[DigestFields, bool] | None:
     parts = line.split(SEPARATOR)
-    if len(parts) != 6 or parts[5] not in {"0", "1"}:
+    if len(parts) not in {6, 7} or parts[5] not in {"0", "1"}:
         return None
     try:
         kind = DigestKind(parts[0])
         relation = Relation(parts[2]) if parts[2] else None
     except ValueError:
         return None
-    return DigestFields(kind, parts[1], relation, parts[3] or None, parts[4] or None), (
-        parts[5] == "1"
+    about = parts[6] or None if len(parts) == 7 else None
+    fields = DigestFields(kind, parts[1], relation, parts[3] or None, parts[4] or None, about)
+    return fields, parts[5] == "1"
+
+
+def _merged(new: DigestFields, stored: DigestFields) -> DigestFields:
+    """A person's update keeps what the stored line says and the new one does not."""
+    if new.kind is not DigestKind.PERSON:
+        return new
+    said = new.relation not in (None, Relation.OTHER)
+    return replace(
+        new,
+        relation=new.relation if said or stored.relation is None else stored.relation,
+        about=_clean(new.about, MAX_SHORT_CHARS) or stored.about,
     )
 
 
@@ -226,9 +247,11 @@ def write_digest_items(
         if not item.events:
             raise PaError(ErrorCategory.INVALID_INPUT, "a digest item cites a message")
         refs = tuple(f"{EVENT_REF_PREFIX}{event}" for event in dict.fromkeys(item.events))
-        line = encode_line(item.fields, from_owner=item.from_owner)
         key = canonical_key(item.fields)
         existing = notes.get_by_key(ctx, NoteKind.INFO, key)
+        stored = None if existing is None else _decode(existing.text)
+        fields = item.fields if stored is None else _merged(item.fields, stored[0])
+        line = encode_line(fields, from_owner=item.from_owner)
         if existing is None:
             _make_room_in_chat(store, notes, ctx, item.events[0], len(line), turn)
             notes.save(
@@ -242,7 +265,6 @@ def write_digest_items(
             )
             created += 1
             continue
-        stored = _decode(existing.text)
         if existing.text == line or (stored is not None and stored[1] and not item.from_owner):
             notes.add_sources(ctx, existing.note_id, refs)
         else:
@@ -350,6 +372,7 @@ def digest_items(
                     relation=fields.relation,
                     when=fields.when,
                     with_whom=fields.with_whom,
+                    about=fields.about,
                     derived_from=sources,
                     recorded_at=from_text(row["created_at"]),
                     from_owner=from_owner,
@@ -467,7 +490,9 @@ def matching_digest_items(
             if decoded is None:
                 continue
             fields, from_owner = decoded
-            shared = len(wanted & _line_words(fields.text, fields.with_whom, fields.when))
+            shared = len(
+                wanted & _line_words(fields.text, fields.with_whom, fields.when, fields.about)
+            )
             if shared >= floor:
                 ranked.append((-shared, position, row, fields, from_owner))
         ranked.sort(key=lambda item: (item[0], item[1]))
@@ -492,6 +517,7 @@ def matching_digest_items(
                     relation=fields.relation,
                     when=fields.when,
                     with_whom=fields.with_whom,
+                    about=fields.about,
                     derived_from=sources,
                     recorded_at=from_text(row["created_at"]),
                     from_owner=from_owner,

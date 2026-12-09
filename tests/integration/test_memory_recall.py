@@ -1249,3 +1249,15 @@ def test_owner_chat_turns_are_never_indexed_as_chunks(tmp_path: Path) -> None:
         assert found.hits == ()
     finally:
         world.store.close()
+
+
+def test_a_person_is_found_by_who_they_are_not_only_by_name(rig: ChatRig) -> None:
+    """MEMUI: `about` is part of the words a chat search matches, so a question about a role
+    reaches the person the messages said holds it."""
+    source = rig.message("c3", "Cora: I am the zqmdentist at zqmclinic")
+    seed_digest(rig, "Cora", [source], kind=DigestKind.PERSON, about="zqmdentist at zqmclinic")
+    found = matching_digest_items(
+        rig.world.store, rig.ctx, ("zqmdentist", "zqmclinic"), connection_ids=[SOURCE_CONN], limit=5
+    )
+    assert [e.text for e in found.entries] == ["Cora"]
+    assert found.entries[0].about == "zqmdentist at zqmclinic"

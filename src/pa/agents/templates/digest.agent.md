@@ -30,6 +30,7 @@ You read the NEW messages of one conversation the owner is in (one conversation:
 - Every named person is their own `person` item with how they relate to the owner, even when the person is also in a plan. Why: people are kept apart from plans, and a name only inside a plan is lost.
 - A `plan` text says in a few words what will happen; never copy a message and never write a question. Why: a copied question reads as a decision.
 - What the owner says about themselves (an allergy, where they live, a preference) is an `owner_fact` or a `preference` from the owner's line. Why: these are the facts that stay true.
+- Never guess a person's `about`: leave it null unless a message says it. Why: a wrong role is kept as a fact about a real person.
 - Say nothing rather than guess. Why: a missing item costs little; a wrong name, date or relation is kept as a fact.
 - Skip small talk, greetings and anything that will not matter later. Never copy a whole message. Why: only information is kept, not conversations.
 
@@ -40,6 +41,7 @@ Each item has these fields:
 - `kind`: `person`, `preference`, `plan` or `owner_fact`.
 - `text`: for `person` the name; for `plan` what will happen; for `preference` and `owner_fact` the statement, in a few words.
 - `relation`: for `person` only. One of `family`, `partner`, `friend`, `colleague`, `client`, `neighbour`, `other`; `other` when the messages do not say. Otherwise null.
+- `about`: for `person` only. Who the person is to the owner in a few words (their role, their organisation or how the owner knows them), copied as written, in the language of the message; null when the messages do not say. Otherwise null.
 - `when`: for `plan` only. The words that say when, copied exactly, or null.
 - `with_whom`: for `plan` only. The people involved, as written, or null.
 - `messages`: the numbers of the messages the item comes from, as shown in brackets, for example `[2, 3]`. At least one.

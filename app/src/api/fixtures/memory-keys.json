@@ -15,7 +15,7 @@
     "sources",
     "superseded_count"
   ],
-  "digest": ["id", "kind", "text", "relation", "when", "with_whom", "from_owner", "recorded_at", "sources", "provider"],
+  "digest": ["id", "kind", "text", "relation", "when", "with_whom", "about", "linked", "from_owner", "recorded_at", "sources", "provider"],
   "skills": ["name", "state", "learned_at"],
   "source": ["label", "at"]
 }

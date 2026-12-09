@@ -126,6 +126,20 @@ async def test_each_item_rests_only_on_its_own_cited_messages(w: MemWorld) -> No
 
 
 @pytest.mark.anyio
+async def test_the_step_stores_about_on_a_person_and_drops_it_from_a_plan(w: MemWorld) -> None:
+    message(w, "line 1", T0 + timedelta(seconds=1), key="k1")
+    items = [
+        item("person", "Zed", [1], relation="colleague", about="zqmnurse at Ward 3"),
+        item("plan", "Lunch", [1], when="soon", about="zqmstray"),
+    ]
+    triage(w, T0 + timedelta(hours=1))
+    await run_digest(w, Digester({"NEW messages": items}))
+    stored = {i.text: i for i in digest_items(w.store, w.ctx)}
+    assert stored["Zed"].about == "zqmnurse at Ward 3"
+    assert stored["Lunch"].about is None
+
+
+@pytest.mark.anyio
 async def test_an_item_that_cites_more_than_five_messages_is_dropped(w: MemWorld) -> None:
     for n in range(1, 8):
         message(w, f"line {n}", T0 + timedelta(seconds=n), key=f"k{n}")

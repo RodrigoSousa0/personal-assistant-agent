@@ -154,7 +154,7 @@ DIGEST = RoleCard(
     "(people, preferences, plans, facts about the owner), so the raw text can be dropped (D3.21). "
     "Its guidance is the shipped template `digest.agent.md`.",
     # The template's content hash is its version; tests/unit/test_digest.py pins this string.
-    prompt_version="digest-agent-a5afa0423eb8",
+    prompt_version="digest-agent-25df6bbe8bff",
     thinking=False,  # thinking on spent the output budget before any JSON (docs/probes)
     max_output_tokens=768,  # up to eight short items plus the JSON framing
     request_limit=1,  # one call per window; a bad answer is recorded, never repaired

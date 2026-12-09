@@ -86,7 +86,14 @@ from pa.core.models import (
     normalise_when,
 )
 from pa.db.codec import to_text
-from pa.memory.digest import DigestFields, DigestItem, DigestKind, Relation, write_digest_items
+from pa.memory.digest import (
+    DigestFields,
+    DigestItem,
+    DigestKind,
+    Relation,
+    digest_items,
+    write_digest_items,
+)
 from pa.memory.facts import FactService
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.memory.source_labels import GONE
@@ -1001,6 +1008,86 @@ def test_digest_lines_are_sent_with_kind_relation_sources_and_the_total(
     assert (person["relation"], person["from_owner"]) == ("family", False)
     assert (plan["when"], plan["with_whom"], plan["from_owner"]) == ("Friday", "Ana", True)
     assert person["sources"][0]["label"] and person["recorded_at"].endswith("Z")
+
+
+def person_item(ref: EvidenceRef, relation: Relation | None, about: str | None) -> DigestItem:
+    fields = DigestFields(DigestKind.PERSON, "zqmbea", relation, about=about)
+    return DigestItem(fields, (ref.source_event_id,))
+
+
+def test_a_later_message_that_says_less_never_erases_a_person_s_role(rig: Rig) -> None:
+    ref = record_event(rig.w, 71, "zqmbea body")
+
+    def write(relation: Relation | None, about: str | None) -> Any:
+        write_digest_items(
+            rig.w.store,
+            rig.w.clock,
+            owner_chat(),
+            [person_item(ref, relation, about)],
+            window_id="win_upd",
+        )
+        (entry,) = [e for e in digest_items(rig.w.store, owner_chat()) if e.text == "zqmbea"]
+        return entry
+
+    first = write(Relation.COLLEAGUE, "zqmrole X")
+    assert (first.relation, first.about) == (Relation.COLLEAGUE, "zqmrole X")
+    kept = write(Relation.OTHER, None)
+    assert (kept.relation, kept.about) == (Relation.COLLEAGUE, "zqmrole X")
+    replaced = write(Relation.FRIEND, "zqmrole Y")
+    assert (replaced.relation, replaced.about) == (Relation.FRIEND, "zqmrole Y")
+
+
+def test_digest_lines_that_share_a_source_event_list_each_other_in_linked(
+    rig: Rig, api_client: TestClient
+) -> None:
+    shared = record_event(rig.w, 72, "zqmshared body")
+    lone = record_event(rig.w, 73, "zqmlone body")
+    items = [
+        DigestItem(
+            DigestFields(DigestKind.PERSON, "zqmann", Relation.FRIEND, about="zqmabout"),
+            (shared.source_event_id,),
+        ),
+        DigestItem(DigestFields(DigestKind.PLAN, "zqmtrip"), (shared.source_event_id,)),
+        DigestItem(DigestFields(DigestKind.PLAN, "zqmsolo"), (lone.source_event_id,)),
+    ]
+    write_digest_items(rig.w.store, rig.w.clock, owner_chat(), items, window_id="win_link")
+    digest = {d["text"]: d for d in get_json(api_client, "/api/v1/memory")["digest"]}
+    ann, trip, solo = digest["zqmann"], digest["zqmtrip"], digest["zqmsolo"]
+    assert (ann["about"], trip["about"]) == ("zqmabout", None)
+    assert ann["linked"] == [trip["id"]] and trip["linked"] == [ann["id"]]
+    assert solo["linked"] == []
+    ids = {d["id"] for d in digest.values()}
+    assert all(set(d["linked"]) <= ids for d in digest.values())
+    # Forgetting the shared chat message removes both lines, so no link is left to dangle.
+    with rig.w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE source_events SET retention = 'erased' WHERE owner_id = ? AND event_id = ?",
+            (OWNER, shared.source_event_id),
+        )
+    after = {d["text"]: d for d in get_json(api_client, "/api/v1/memory")["digest"]}
+    assert set(after) == {"zqmsolo"} and after["zqmsolo"]["linked"] == []
+
+
+def test_minimal_replies_hide_about_but_keep_the_link_ids(rig: Rig) -> None:
+    shared = record_event(rig.w, 74, "zqmshared body")
+    write_digest_items(
+        rig.w.store,
+        rig.w.clock,
+        owner_chat(),
+        [
+            DigestItem(
+                DigestFields(DigestKind.PERSON, "zqmann", about="zqmabout"),
+                (shared.source_event_id,),
+            ),
+            DigestItem(DigestFields(DigestKind.PLAN, "zqmtrip"), (shared.source_event_id,)),
+        ],
+        window_id="win_min",
+    )
+    client = rig.sign_in()
+    rig.state["minimal"] = True
+    raw = client.get("/api/v1/memory").text
+    assert "zqm" not in raw
+    assert all(len(d["linked"]) == 1 and d["about"] is None for d in json.loads(raw)["digest"])
 
 
 def test_a_digest_line_names_the_provider_of_its_sources_so_mail_and_chat_differ(

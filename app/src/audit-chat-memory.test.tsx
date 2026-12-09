@@ -101,16 +101,17 @@ describe("chat", () => {
 })
 
 describe("memory", () => {
-  test("a pick from the newest notes moves the focus to what it opened", async () => {
-    mockApi(CHAT)
+  test("a pick from a node's link list moves the focus to what it opened", async () => {
+    const [person, plan] = memory.digest
+    const linked = { ...memory, digest: [{ ...person!, linked: ["d2"] }, { ...plan!, linked: ["d1"] }] }
+    mockApi({ ...CHAT, "/memory": ok(linked) })
     renderApp("#/memory")
     fireEvent.click(await screen.findByRole("button", { name: "Map" }))
-    const newest = await screen.findByRole("list", { name: "Newest notes" })
-    const button = within(newest).getAllByRole("button")[0] as HTMLElement
+    fireEvent.click(await screen.findByRole("button", { name: /^Lotte, Works in the same lab/ }))
+    const button = within(await screen.findByTestId("node-links")).getAllByRole("button")[0] as HTMLElement
     button.focus()
     fireEvent.click(button)
-    const detail = await screen.findByTestId("memory-node")
-    await waitFor(() => expect(detail).toHaveFocus())
+    await waitFor(() => expect(screen.getByTestId("memory-node")).toHaveFocus())
   })
 
   test("the map is one Tab stop: only the picked point, else the first, is in the Tab order", async () => {
