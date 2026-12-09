@@ -424,6 +424,21 @@ REACH_OF_TRIGGER: dict[str, ErasureStore | UncountedClass] = {
     "context_buffer_invalidate": UncountedClass.REBUILT_CACHES,
     "context_d4_derivatives": UncountedClass.REBUILT_CACHES,
     "context_specialist_derivatives": UncountedClass.REBUILT_CACHES,
+    # 047: the epoch sets aside only a claim in flight; each erasure event wipes finished output
+    **dict.fromkeys(
+        (
+            "erase_specialist_runs_on_event_update",
+            "erase_specialist_runs_on_event_delete",
+            "erase_specialist_runs_on_connection_change",
+            "erase_specialist_runs_on_retraction",
+            "erase_specialist_runs_on_obligation_redaction",
+            "erase_specialist_runs_on_fact_erasure",
+            "erase_specialist_runs_on_note_removal",
+            "erase_specialist_runs_on_web_site_removal",
+            "erase_specialist_runs_on_mcp_server_removal",
+        ),
+        UncountedClass.REBUILT_CACHES,
+    ),
 }
 
 

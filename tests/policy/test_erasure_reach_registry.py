@@ -100,11 +100,13 @@ def test_the_retention_triggers_are_the_nineteen_the_brief_counted(tmp_path: Pat
         for n, (t, e, c) in triggers.items()
         if t == "source_events" and e == "UPDATE" and "retention" not in c
     }
-    # 045 adds the text-drop trigger, which fires on body_ref (a dropped text), not on retention.
+    # 045 adds the text-drop trigger, which fires on body_ref (a dropped text), not on retention;
+    # 047 wipes finished specialist output on any update of a source event.
     assert other == {
         "retrieval_event_update",
         "context_source_events_update",
         "erase_cited_replies_on_text_drop",
+        "erase_specialist_runs_on_event_update",
     }
 
 

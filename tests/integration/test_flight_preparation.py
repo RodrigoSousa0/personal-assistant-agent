@@ -1098,3 +1098,24 @@ async def test_the_read_itself_refuses_without_consent_whoever_calls_it(tmp_path
             await allowed.read(worker_ctx(), "flights", search, task)
         assert paused.value.category is ErrorCategory.SOURCE_UNAVAILABLE
         assert flight.replay.runs == 0
+
+
+async def test_the_options_outlive_a_new_message_after_the_notice(tmp_path: Path) -> None:
+    """The notice says the options are there; a sync insert must not take them off the task page
+    and the chat's `offers` tool (migration 047). Before it, any new message wiped them."""
+    from pa.agents.prepared_offers import stored_offers
+
+    flight = await flight_world(tmp_path)
+    task = flight.add_task(message="m1")
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+
+    def options() -> int:
+        with open_store(flight.rig.db) as store:
+            current = ObligationService(store).get_obligation(worker_ctx(), task.obligation_id)
+            assert current is not None
+            return len(stored_offers(store, worker_ctx(), current) or ())
+
+    assert options() == 3
+    flight.add_task(message="m2")  # an unrelated new message: the owner's context moves
+    assert options() == 3

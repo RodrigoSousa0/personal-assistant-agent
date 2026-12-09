@@ -59,11 +59,12 @@ def test_specialist_upgrade_claim_ownership_and_atomic_invalidation(tmp_path: Pa
             assert conn.execute("SELECT state FROM specialist_runs").fetchone()[0] == "pending"
             conn.execute("UPDATE specialist_runs SET state='completed',output_json='{}'")
             conn.execute("UPDATE context_versions SET epoch=epoch+1 WHERE owner_id='owner_a'")
+            # Since 047 a finished run outlives the epoch; only an erasure event wipes it.
             assert tuple(
                 conn.execute("SELECT state,output_json FROM specialist_runs").fetchone()
             ) == (
-                "invalidated",
-                None,
+                "completed",
+                "{}",
             )
     with open_store(path) as store, store.db.reader() as conn:
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
