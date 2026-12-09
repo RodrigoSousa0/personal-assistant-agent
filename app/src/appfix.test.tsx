@@ -44,6 +44,17 @@ describe("Status never prints a code", () => {
   })
 })
 
+describe("Status notes", () => {
+  test("an unchecked Claude key is a neutral 'Not checked here' row, not a problem", async () => {
+    mockApi({ "/status": ok({ ...status, problems: [], notes: [{ area: "model", code: "hosted_key_unchecked", fix: [] }] }) })
+    renderApp("#/more/status")
+    const group = await screen.findByRole("region", { name: "Not checked here" })
+    expect(within(group).getByText("The Claude key is not checked on this screen")).toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "To fix" })).toBeNull()
+    expect(document.body.textContent).not.toMatch(/hosted_key_unchecked/)
+  })
+})
+
 describe("Setup follows the same truth", () => {
   test("WhatsApp and Telegram connected: no To do for them and no Link WhatsApp call to action", async () => {
     mockApi({ "/setup/onboarding": sections("done", "done") })
@@ -108,7 +119,7 @@ describe("Devices", () => {
     expect(heading.closest("section")).toBe(card)
     // The heading sits in a padded head, not on the card's own border.
     expect(heading.parentElement).not.toBe(card)
-    const list = screen.getByRole("region", { name: "Paired devices" })
+    const list = await screen.findByRole("region", { name: "Paired devices" })
     const network = screen.getByTestId("network")
     for (const each of [card, list, network]) {
       expect(each.classList.contains("w-full")).toBe(true)

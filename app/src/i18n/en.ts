@@ -639,6 +639,7 @@ export const en = {
   codeUnknown: "Something needs a look on the computer",
   areaUnknown: "John",
   chatSources: "Sources ({n})",
+  statusNotes: "Not checked here",
 
   // SF-d: the phone (ideas 12 to 15) and the contract's new fields
   approvedFromPhone: "Approved from this phone · change {code}",

@@ -159,7 +159,17 @@ def _status_inputs(d: ViewDeps, now: datetime) -> StatusInputs:
 
 
 def status(d: ViewDeps) -> dict[str, object]:
-    return status_to_json(build_status_view(_status_inputs(d, d.clock.now())))
+    view = build_status_view(_status_inputs(d, d.clock.now()))
+    out = status_to_json(view)
+    # What this screen did not check (the Claude key, read once at start-up): a neutral note, not a
+    # problem. Extra to the CLI's JSON, which stays as it was.
+    out["notes"] = [
+        {"area": r.area, "code": r.code, "fix": []}
+        for _, group in view.blocks
+        for r in group
+        if r.code == "hosted_key_unchecked"
+    ]
+    return out
 
 
 # --- sources ------------------------------------------------------------------------------------

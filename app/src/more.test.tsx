@@ -75,12 +75,12 @@ describe("More", () => {
     expect(screen.queryByTestId("tested")).toBeNull()
   })
 
-  test("a status code the app has no words for is shown as written", async () => {
+  test("a status code the app has no words for reads as a plain sentence, never as the raw code", async () => {
     const odd = { ...status, problems: [{ area: "brand_new_area", code: "brand_new_code", fix: [] }] }
     mockApi({ "/status": ok(odd) })
     renderApp("#/more/status")
-    expect(await screen.findByText("brand_new_code")).toBeInTheDocument()
-    expect(screen.getByText("brand_new_area")).toBeInTheDocument()
+    expect(await screen.findByText("Something needs a look on the computer")).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/brand_new/)
   })
 
   test("the verdict has a word for each state, and a stopped John is said so", async () => {

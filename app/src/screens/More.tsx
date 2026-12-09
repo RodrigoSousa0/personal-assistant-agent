@@ -399,7 +399,7 @@ function CopyButton({ text }: { text: string }) {
 }
 
 /** A status row: the area and code in words where the app knows them, as written where it does not. */
-function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
+function StatusRows({ rows, title, neutral = false }: { rows: StatusRow[]; title: string; neutral?: boolean }) {
   const { t } = useI18n()
   if (rows.length === 0) return null
   return (
@@ -411,8 +411,8 @@ function StatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
           const code = lookup(codeKeys, row.code)
           return (
             <li key={`${row.area}-${row.code}-${index}`} className="hy-list__row items-start px-3">
-              <span className="hy-list__icon hy-list__icon--warning" aria-hidden="true">
-                <TriangleAlert />
+              <span className={neutral ? "hy-list__icon" : "hy-list__icon hy-list__icon--warning"} aria-hidden="true">
+                {neutral ? <Info /> : <TriangleAlert />}
               </span>
               <div className="hy-list__body">
                 <b>{area ? t(area) : t("areaUnknown")}</b>
@@ -511,6 +511,7 @@ function StatusScreen() {
               </dl>
               <StatusRows rows={data.problems} title={t("statusProblems")} />
               <StatusRows rows={data.decisions} title={t("statusDecisions")} />
+              <StatusRows rows={data.notes ?? []} title={t("statusNotes")} neutral />
               {data.evidence ? (
                 <section className="hy-stack gap-2" aria-label={t("testedTitle")} data-testid="tested">
                   <h3 className="john-subhead">{t("testedTitle")}</h3>
@@ -729,7 +730,7 @@ function FixSteps({ fix }: { fix: { command: string | null; note: string | null 
   )
 }
 
-function PhoneStatusRows({ rows, title }: { rows: StatusRow[]; title: string }) {
+function PhoneStatusRows({ rows, title, neutral = false }: { rows: StatusRow[]; title: string; neutral?: boolean }) {
   const { t } = useI18n()
   if (rows.length === 0) return null
   return (
@@ -741,8 +742,8 @@ function PhoneStatusRows({ rows, title }: { rows: StatusRow[]; title: string }) 
           return (
             <KitRow
               key={`${row.area}-${row.code}-${index}`}
-              icon={TriangleAlert}
-              tone="warning"
+              icon={neutral ? Info : TriangleAlert}
+              tone={neutral ? "neutral" : "warning"}
               title={area ? t(area) : t("areaUnknown")}
               subtitle={code ? t(code) : t("codeUnknown")}
               after={row.fix.length > 0 ? <div className="-mt-1 pr-3.5 pb-3 pl-[58px]"><FixSteps fix={row.fix} /></div> : null}
@@ -777,6 +778,7 @@ function PhoneStatus() {
             />
             <PhoneStatusRows rows={data.problems} title={t("statusProblems")} />
             <PhoneStatusRows rows={data.decisions} title={t("statusDecisions")} />
+            <PhoneStatusRows rows={data.notes ?? []} title={t("statusNotes")} neutral />
             {data.evidence ? (
               <div data-testid="tested">
                 <Section title={t("testedTitle")}>
