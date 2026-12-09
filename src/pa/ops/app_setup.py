@@ -304,7 +304,22 @@ class AppSetup:
             for r in backend.pending(now)
         ]
         bound = backend.bound_user()
-        return {"requests": requests, "paired": None if bound is None else mask_id(bound, ASCII)}
+        return {
+            "requests": requests,
+            "paired": None if bound is None else mask_id(bound, ASCII),
+            # Whether a bot exists to send requests to (a stored token of the right shape, never
+            # the token): without one the screen names the setup step, not "send the bot".
+            "bot": self._bot_token_stored(),
+        }
+
+    def _bot_token_stored(self) -> bool:
+        from pa.channel.telegram import TOKEN_KEY, TOKEN_SHAPE
+
+        try:
+            token = _need(self.secrets).get(TOKEN_KEY)
+        except PaError:
+            return True  # an unreadable store: the pairing read reports that, not this flag
+        return bool(token) and TOKEN_SHAPE.fullmatch(token) is not None
 
     def _request(self, code: str) -> tuple[TelegramPairingBackend, PendingRequest]:
         import hmac

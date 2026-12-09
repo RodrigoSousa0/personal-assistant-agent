@@ -811,6 +811,7 @@ export const en = {
   setupTelegramHint: "Send any message to John's bot in Telegram; the request shows here for you to approve.",
   setupTelegramPaired: "Paired with {name}",
   setupTelegramNotPaired: "No Telegram account is paired yet.",
+  setupTelegramNoBot: "John has no Telegram bot yet, so no request can arrive. To create it, run this on this computer:",
   setupTelegramNoRequests: "No requests waiting.",
   setupTelegramApprove: "Approve",
   setupTelegramReplace: "Use this one instead",

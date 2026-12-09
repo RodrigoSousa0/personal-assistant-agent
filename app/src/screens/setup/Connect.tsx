@@ -290,7 +290,14 @@ export function TelegramSetup() {
             <p className="hy-secondary text-ink">
               {data.paired ? t("setupTelegramPaired", { name: data.paired }) : t("setupTelegramNotPaired")}
             </p>
-            {data.requests.length === 0 ? (
+            {data.bot === false ? (
+              <p className="hy-secondary" data-testid="telegram-no-bot">
+                {t("setupTelegramNoBot")}{" "}
+                <code className="hy-kbd jc-code" translate="no">
+                  john onboard telegram
+                </code>
+              </p>
+            ) : data.requests.length === 0 ? (
               <p className="hy-meta">{t("setupTelegramNoRequests")}</p>
             ) : (
               <ul className="hy-list overflow-clip border border-line">

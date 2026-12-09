@@ -48,6 +48,8 @@ export interface TelegramPairing {
   schema: 1
   requests: { code: string; name: string; asked_at: string; expires_at: string }[]
   paired: string | null
+  /** Whether a Telegram bot is set up (a token is stored, never the token). Older servers omit it. */
+  bot?: boolean
 }
 
 export interface SetupSettings {
