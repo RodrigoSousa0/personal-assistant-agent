@@ -219,17 +219,20 @@ describe("the memory map", () => {
 })
 
 describe("the people and plans lists", () => {
-  const data = withDigest([
-    line("p1", "person", "Ana", { relation: "colleague", about: "Nurse on ward 3", linked: ["a1"] }),
-    line("p2", "person", "Ben", { relation: "other" }),
-    line("p3", "person", "Cleo", { relation: "friend" }),
-    line("a1", "plan", "Ward party", { when: "Friday", recorded_at: daysAgo(2), linked: ["p1"] }),
-    line("a2", "plan", "Old picnic", { when: "May", recorded_at: daysAgo(45) }),
-    line("n1", "preference", "Likes tea"),
-  ])
+  // Built inside each test, under the setup's fixed clock: built here, `daysAgo` would read the
+  // real date and the 30-day line would move with the day the suite runs.
+  const data = () =>
+    withDigest([
+      line("p1", "person", "Ana", { relation: "colleague", about: "Nurse on ward 3", linked: ["a1"] }),
+      line("p2", "person", "Ben", { relation: "other" }),
+      line("p3", "person", "Cleo", { relation: "friend" }),
+      line("a1", "plan", "Ward party", { when: "Friday", recorded_at: daysAgo(2), linked: ["p1"] }),
+      line("a2", "plan", "Old picnic", { when: "May", recorded_at: daysAgo(45) }),
+      line("n1", "preference", "Likes tea"),
+    ])
 
   test("a person card shows who they are, hides an `other` badge, and lists their plans", async () => {
-    mockApi({ "/memory": ok(data) })
+    mockApi({ "/memory": ok(data()) })
     renderApp("#/memory")
     const people = await screen.findByRole("region", { name: /^People/ })
     const [ana, ben, cleo] = within(people).getAllByRole("listitem") as HTMLElement[]
@@ -246,20 +249,20 @@ describe("the people and plans lists", () => {
   })
 
   test("plans older than 30 days sit under Earlier, collapsed until the button is pressed", async () => {
-    mockApi({ "/memory": ok(data) })
+    mockApi({ "/memory": ok(data()) })
     renderApp("#/memory")
     const plans = await screen.findByRole("region", { name: /^Plans/ })
     expect(within(plans).getByText("Ward party")).toBeInTheDocument()
     expect(within(plans).queryByText("Old picnic")).toBeNull()
-    const show = within(plans).getByRole("button", { name: "Show 1 earlier plans" })
+    const show = within(plans).getByRole("button", { name: "Show 1 plans noted earlier" })
     expect(show).toHaveAttribute("aria-expanded", "false")
     fireEvent.click(show)
     expect(within(plans).getByText("Old picnic")).toBeInTheDocument()
-    expect(within(plans).getByRole("button", { name: "Hide earlier plans" })).toHaveAttribute("aria-expanded", "true")
+    expect(within(plans).getByRole("button", { name: "Hide plans noted earlier" })).toHaveAttribute("aria-expanded", "true")
   })
 
   test("a plan shows its people as chips, and preferences have their own panel", async () => {
-    mockApi({ "/memory": ok(data) })
+    mockApi({ "/memory": ok(data()) })
     renderApp("#/memory")
     const plans = await screen.findByRole("region", { name: /^Plans/ })
     expect(within(within(plans).getByTestId("plan-people")).getByText("Ana")).toBeInTheDocument()
@@ -278,7 +281,7 @@ describe("the people and plans lists", () => {
   })
 
   test("search matches a person's `about` and opens the earlier plans it finds", async () => {
-    mockApi({ "/memory": ok(data) })
+    mockApi({ "/memory": ok(data()) })
     renderApp("#/memory")
     const search = await screen.findByRole("searchbox")
     fireEvent.change(search, { target: { value: "ward 3" } })
