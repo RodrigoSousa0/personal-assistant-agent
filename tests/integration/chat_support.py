@@ -431,10 +431,11 @@ def seed_digest(
     with_whom: str | None = None,
     from_owner: bool = False,
     window_id: str = "win_mem",
+    about: str | None = None,
 ) -> str:
     """One chat-digest line as the digest step stores it, resting on `sources`. Returns the note
     ID. The text is synthetic."""
-    fields = DigestFields(kind, text, relation, when, with_whom)
+    fields = DigestFields(kind, text, relation, when, with_whom, about)
     write_digest_items(
         rig.world.store,
         rig.clock,

@@ -103,7 +103,8 @@ describe("Memory", () => {
     mockApi()
     renderApp("#/memory")
     await showMemoryList()
-    const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent)
+    // The digest panels carry their count after the title, as Today's panels do.
+    const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent?.replace(/\d+$/, ""))
     expect(headings).toEqual(["About you", "Things to remember", "People", "Plans", "Other things John noted", "Facts John keeps", "Skills John learned"])
     expect(screen.getByText("Lives in Kortrijk")).toBeInTheDocument()
     expect(screen.getAllByText("Kept by you", { selector: ".hy-badge" }).length).toBe(2)

@@ -490,7 +490,9 @@ def matching_digest_items(
             if decoded is None:
                 continue
             fields, from_owner = decoded
-            shared = len(wanted & _line_words(fields.text, fields.with_whom, fields.when))
+            shared = len(
+                wanted & _line_words(fields.text, fields.with_whom, fields.when, fields.about)
+            )
             if shared >= floor:
                 ranked.append((-shared, position, row, fields, from_owner))
         ranked.sort(key=lambda item: (item[0], item[1]))
