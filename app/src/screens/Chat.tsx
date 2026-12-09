@@ -91,7 +91,9 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
   if (turn.state === "queued") {
     // With the model down nothing is being written: the note under the activity line says why,
     // so the writing animation would contradict it.
-    const modelDown = !earlierAhead && turn.activity?.stage === "waiting" && me.data?.model === "unavailable"
+    // A turn the worker has not picked up yet has no activity at all: it waits the same way.
+    const waiting = turn.activity == null || turn.activity.stage === "waiting"
+    const modelDown = !earlierAhead && waiting && me.data?.model === "unavailable"
     return (
       <div className={phone ? k.answer : "jc-answer"} data-testid="turn-queued">
         <span className={phone ? k.mark : "hy-msg__mark grid place-items-center"} aria-hidden="true">
@@ -117,7 +119,7 @@ function Reply({ turn, earlierAhead }: { turn: Turn; earlierAhead: boolean }) {
             </p>
           ) : null}
           {/* Only the first turn in line can be waiting for the model itself. */}
-          {!earlierAhead && turn.activity?.stage === "waiting" && me.data?.model && me.data.model !== "resident" ? (
+          {!earlierAhead && waiting && me.data?.model && me.data.model !== "resident" ? (
             <p className={phone ? k.meta : "hy-meta"} role="status" data-testid="model-state" data-model={me.data.model}>
               {t(me.data.model === "unavailable" ? "modelDown" : "modelLoading")}
             </p>

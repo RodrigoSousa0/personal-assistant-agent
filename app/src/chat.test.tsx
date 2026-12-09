@@ -483,6 +483,15 @@ describe("a question waiting for the model", () => {
     expect(screen.queryByRole("status", { name: "John is writing" })).toBeNull()
   })
 
+  test("a question nobody has picked up yet says the model is not reachable too", async () => {
+    // The real personal-mode run: the turn had no activity yet, so it showed only "John is writing".
+    const fresh: Turn = { ...waiting("turn_301", "2026-11-24T07:20:00Z"), activity: null }
+    mockApi({ ...CHAT, ...page([fresh]), "/me": ok({ ...me, features: ["chat"], model: "unavailable" }) })
+    renderApp("#/chat")
+    expect(await screen.findByText("John's model is not reachable. Start Ollama, then try again.")).toBeInTheDocument()
+    expect(screen.queryByRole("status", { name: "John is writing" })).toBeNull()
+  })
+
   test("the header says so too while the supervisor still runs", async () => {
     mockApi({ ...CHAT, "/me": ok({ ...me, features: ["chat"], model: "unavailable" }) })
     renderApp("#/chat")
