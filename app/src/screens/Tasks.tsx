@@ -6,7 +6,7 @@ import { Waiting } from "@/components/Waiting"
 import { Badge, DataView, EmptyState, FollowThrough, SegmentedControl, Text } from "@/components/ui"
 import { useI18n, type Key } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { formatDue } from "@/lib/format"
+import { dueDistance, formatDue } from "@/lib/format"
 import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
 import { hrefFor, navigate } from "@/lib/route"
@@ -29,34 +29,32 @@ type Filter = "all" | "due" | "later"
 const filters: { id: Filter; label: Key; groups: GroupName[] | null }[] = [
   { id: "all", label: "filterAll", groups: null },
   { id: "due", label: "dueToday", groups: ["overdue", "due_today"] },
-  { id: "later", label: "groupLater", groups: ["later"] },
+  { id: "later", label: "filterUpcoming", groups: ["later"] },
 ]
 
 const badged = new Set(["waiting_user", "waiting_external", "blocked"])
 
-/** The line under a title: due, kind, a state badge for the three tasks-v2 states, and "Prepared".
- * The hash handle is shown only where a command needs it (the commands line). */
-function Facts({ task }: { task: Task }) {
+/** The due day and how far it is ("by Thu 24 Dec · in 3 days"); a late one in the danger colour. */
+function Due({ task }: { task: Task }) {
   const { t, zone } = useI18n()
+  const distance = dueDistance(task, zone, t)
   return (
-    <span className="jc-facts">
-      <FollowThrough on={rowPhases(task)} />
-      <span className="hy-num">{formatDue(task, zone, t)}</span>
-      <span>{kindLabel(t, task.kind)}</span>
-      <StateBadges task={task} />
+    <span className="hy-num">
+      {formatDue(task, zone, t)}
+      {distance ? <span className={distance.late ? "jc-due-late" : undefined}>{` · ${distance.text}`}</span> : null}
     </span>
   )
 }
 
-function StateBadges({ task }: { task: Task }) {
+/** The kind and, for the three tasks-v2 states, a state badge. "Prepared" is the stage beside the
+ * dots ("Options ready"), so it is not a badge too. */
+function Kind({ task }: { task: Task }) {
   const { t } = useI18n()
-  const state = badged.has(task.state) ? <Badge tone={task.state === "blocked" ? "danger" : "warning"}>{stateLabel(t, task.state)}</Badge> : null
-  const prepared = task.prepared ? <Badge tone="info">{t("prepared")}</Badge> : null
   return (
-    <>
-      {state}
-      {prepared}
-    </>
+    <span className="jc-facts">
+      <span>{kindLabel(t, task.kind)}</span>
+      {badged.has(task.state) ? <Badge tone={task.state === "blocked" ? "danger" : "warning"}>{stateLabel(t, task.state)}</Badge> : null}
+    </span>
   )
 }
 
@@ -66,20 +64,24 @@ function TaskRow({ task, group }: { task: Task; group: GroupName }) {
   const { t } = useI18n()
   return (
     <li
-      className="hy-list__row john-row jc-stripe flex-wrap items-center gap-x-4 gap-y-2"
+      className="hy-list__row john-row jc-stripe jc-task-cols"
       data-stripe={stripes[group]}
       data-testid="task-row"
     >
-      <div className="hy-stack min-w-0 flex-1 basis-56 gap-1.5">
+      <div className="jc-task-main hy-stack min-w-0 gap-1">
         <a href={hrefFor("tasks", task.id)} className="john-row__title">
           <Text value={task.title} />
         </a>
-        <Facts task={task} />
+        <Kind task={task} />
         {task.same_source_as?.[0] ? (
           <a href={hrefFor("tasks", task.same_source_as[0])} className="hy-meta relative z-[1] flex min-h-11 w-fit items-center underline lg:min-h-0" data-testid="same-source">
             {t("sameSource")}
           </a>
         ) : null}
+      </div>
+      <div className="jc-task-meta jc-facts">
+        <Due task={task} />
+        <FollowThrough on={rowPhases(task)} proposed={task.state === "proposed"} />
       </div>
       <div className="john-row__actions">
         <TaskActions task={task} />
@@ -96,7 +98,7 @@ interface Search {
 }
 
 function Body({ query, setQuery, filter, setFilter }: Search) {
-  const { t } = useI18n()
+  const { t, zone } = useI18n()
   const { tasks, today, lan } = useApp()
   const { features } = useFeatures()
   const chat = useChat()
@@ -126,7 +128,7 @@ function Body({ query, setQuery, filter, setFilter }: Search) {
         const needle = query.trim().toLowerCase()
         const match = (text: string | null) => needle === "" || (text ?? "").toLowerCase().includes(needle)
         const allowed = filters.find((f) => f.id === filter)?.groups ?? null
-        const groups = groupTasks(data.tasks.filter((task) => match(task.title)), today.data).filter((g) => allowed === null || allowed.includes(g.name))
+        const groups = groupTasks(data.tasks.filter((task) => match(task.title)), today.data, zone).filter((g) => allowed === null || allowed.includes(g.name))
         const actionable = data.tasks.find((task) => task.state !== "proposed") ?? data.tasks[0]
         const waiting = lan ? <Waiting feature="lan" /> : actionable && features.commands !== "on" ? <Waiting feature="commands" handle={actionable.handle} /> : null
         if (phone)

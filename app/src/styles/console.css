@@ -1352,6 +1352,68 @@
     box-shadow: 0 0 0 4px var(--accent-soft);
   }
 
+  .jc-ft-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .jc-ft__stage {
+    font-size: 12px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+
+  /* A task row: the title and kind, then the due day and the stage under them, the buttons at the
+     right edge. On a wide window the due day and the stage get their own columns, so the eye runs
+     down each column across every group. */
+  .jc-task-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "main act" "meta act";
+    align-items: center;
+    column-gap: 16px;
+    row-gap: 4px;
+  }
+
+  .jc-task-cols > .jc-task-main {
+    grid-area: main;
+  }
+
+  .jc-task-cols > .jc-task-meta {
+    grid-area: meta;
+  }
+
+  .jc-task-cols > .john-row__actions {
+    grid-area: act;
+    justify-self: end;
+  }
+
+  @media (min-width: 1280px) {
+    .jc-task-cols {
+      grid-template-columns: minmax(0, 1fr) 11rem 9.5rem 13rem;
+      grid-template-areas: "main due stage act";
+      column-gap: 20px;
+    }
+
+    .jc-task-cols > .jc-task-meta {
+      display: contents;
+    }
+
+    .jc-task-meta > .hy-num {
+      grid-area: due;
+    }
+
+    .jc-task-meta > .jc-ft-row {
+      grid-area: stage;
+    }
+  }
+
+  .jc-due-late {
+    color: var(--danger);
+    font-weight: 500;
+  }
+
   .jc-ft__caption {
     font-size: 14px;
     font-weight: 500;

@@ -10,7 +10,7 @@ import { Waiting } from "@/components/Waiting"
 import { AnswerBy, DataView, FollowThrough, PartialNote, SectionTitle, Text } from "@/components/ui"
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
-import { formatDue } from "@/lib/format"
+import { dueDistance, formatDue } from "@/lib/format"
 import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
@@ -163,8 +163,14 @@ function TaskRow(props: { item: TodayItem; task: Task | null; stripe: "overdue" 
         )}
         {task ? (
           <div className="mt-1 flex items-center gap-3">
-            <FollowThrough on={rowPhases(task)} />
-            <p className="hy-meta hy-num">{formatDue(task, zone, t)}</p>
+            <FollowThrough on={rowPhases(task)} proposed={task.state === "proposed"} />
+            <p className="hy-meta hy-num">
+              {formatDue(task, zone, t)}
+              {(() => {
+                const distance = dueDistance(task, zone, t)
+                return distance ? <span className={distance.late ? "jc-due-late" : undefined}>{` · ${distance.text}`}</span> : null
+              })()}
+            </p>
           </div>
         ) : null}
       </div>

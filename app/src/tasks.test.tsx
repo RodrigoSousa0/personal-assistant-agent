@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react"
 import { describe, expect, test } from "vitest"
 import { taskDetails, today } from "@/api/fixtures"
 import { setViewport } from "@/test/environment"
-import { mockApi, ok, renderApp } from "@/test/helpers"
+import { mockApi, ok, renderApp, withFeatures } from "@/test/helpers"
 
 // Acceptance 5: Studio's grouped list on the tasks and the digest, with a detail panel.
 
@@ -58,7 +58,9 @@ describe("Tasks groups", () => {
     expect(within(rowOf("Renew the library card")).getByText("Blocked")).toHaveClass("hy-badge")
     expect(within(rowOf("Pay the electricity bill")).queryByText("To do")).toBeNull()
     expect(within(rowOf("Christmas trip to Lisbon")).queryByText("#3f2a9c")).toBeNull()
-    expect(within(rowOf("Christmas trip to Lisbon")).getByText("Prepared")).toBeInTheDocument()
+    // "Prepared" is said once, as the stage beside the dots, not again as a badge.
+    expect(within(rowOf("Christmas trip to Lisbon")).getByText("Options ready")).toBeInTheDocument()
+    expect(within(rowOf("Christmas trip to Lisbon")).queryByText("Prepared", { selector: ".hy-badge" })).toBeNull()
     expect(document.body.textContent).not.toMatch(/obl_|act_/)
   })
 
@@ -77,12 +79,12 @@ describe("Tasks groups", () => {
     expect(calls.filter((c) => c.path === "/tasks").length).toBe(before) // filtering never goes back to the server
   })
 
-  test("the chips are All, Due today and Later, and there is no Done chip", async () => {
+  test("the chips are All, Due today and Upcoming, and there is no Done chip", async () => {
     mockApi()
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
     const chips = within(screen.getByRole("group", { name: "Show" })).getAllByRole("button")
-    expect(chips.map((c) => c.textContent)).toEqual(["All", "Due today", "Later"])
+    expect(chips.map((c) => c.textContent)).toEqual(["All", "Due today", "Upcoming"])
     fireEvent.click(chips[1] as HTMLElement)
     expect(headings()).toEqual(["Due today"])
     fireEvent.click(chips[2] as HTMLElement)
@@ -138,5 +140,27 @@ describe("the detail", () => {
     renderApp("#/tasks/obl_bill01")
     await screen.findByRole("heading", { level: 1, name: "Pay the electricity bill" })
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull()
+  })
+})
+
+describe("rows explain themselves (AUDIT6)", () => {
+  test("every task row names its stage in words beside the five dots", async () => {
+    mockApi()
+    renderApp("#/tasks")
+    await screen.findByText("Pay the electricity bill")
+    const stages = screen.getAllByTestId("row-stage")
+    expect(stages.length).toBe(screen.getAllByTestId("task-row").length)
+    for (const stage of stages) expect(stage.textContent).toMatch(/^(Noticed|Tracking|Options ready|Done, not checked|Done and checked)$/)
+  })
+})
+
+describe("one word, one meaning (AUDIT6)", () => {
+  test("the filter is Upcoming, so Later names only the row's button and the Later group", async () => {
+    mockApi(withFeatures(["chat", "commands"]))
+    renderApp("#/tasks")
+    await screen.findByText("Pay the electricity bill")
+    const filter = within(screen.getByRole("group", { name: "Show" }))
+    expect(filter.getByRole("button", { name: "Upcoming" })).toBeInTheDocument()
+    expect(filter.queryByRole("button", { name: "Later" })).toBeNull()
   })
 })

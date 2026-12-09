@@ -1,5 +1,6 @@
 import type { Task } from "@/api/types"
 import type { T } from "@/i18n"
+import { zonedDate } from "@/lib/dayTime"
 
 const LOCALE = "en-GB"
 
@@ -56,6 +57,31 @@ export function formatDuration(minutes: number): string {
   const h = Math.floor(minutes / 60)
   const m = minutes % 60
   return h === 0 ? `${m} min` : m === 0 ? `${h} h` : `${h} h ${m} min`
+}
+
+/** Whole days from today to the task's due day in the owner's zone (negative when past); null with
+ * no date. */
+export function dueDayOffset(task: Pick<Task, "due">, zone: string, now: Date = new Date()): number | null {
+  if (task.due === null) return null
+  const dueDay = dateOnly(task.due) ? task.due : zonedDate(new Date(task.due), zone)
+  const days = Math.round((Date.parse(`${dueDay}T12:00:00Z`) - Date.parse(`${zonedDate(now, zone)}T12:00:00Z`)) / 86_400_000)
+  return Number.isNaN(days) ? null : days
+}
+
+/** How far a task's due day is from today, in the owner's zone: "today", "in 3 days", "2 days
+ * late". Null with no certain date, or more than two weeks ahead (the date alone says enough). */
+export function dueDistance(
+  task: Pick<Task, "due" | "due_uncertain">,
+  zone: string,
+  t: T,
+  now: Date = new Date(),
+): { text: string; late: boolean } | null {
+  if (task.due_uncertain) return null
+  const days = dueDayOffset(task, zone, now)
+  if (days === null || days > 14) return null
+  if (days < 0) return { text: days === -1 ? t("dueLateOne") : t("dueLateDays", { n: -days }), late: true }
+  if (days === 0) return { text: t("dueInToday"), late: false }
+  return { text: days === 1 ? t("dueInTomorrow") : t("dueInDays", { n: days }), late: false }
 }
 
 /** The due line of a task card: "by Thu 24 Dec", "at 14:00", or "date not certain". */

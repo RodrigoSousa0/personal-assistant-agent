@@ -155,8 +155,10 @@ export function Switch(props: { id?: string; checked: boolean; labelledBy: strin
  */
 // The full thread's caption: where the task stands, as one sentence, not a phase name and "3 of 5".
 const phaseSays = ["phaseSaysNoticed", "phaseSaysRemembered", "phaseSaysPrepared", "phaseSaysActed", "phaseSaysVerified"] as const
+const rowStage = ["rowStageNoticed", "rowStageRemembered", "rowStagePrepared", "rowStageActed", "rowStageVerified"] as const
 
-export function FollowThrough({ on, full = false }: { on: boolean[]; full?: boolean }) {
+/** `proposed`: a suggestion the owner has not accepted yet, so its row says "Noticed", not "Tracking". */
+export function FollowThrough({ on, full = false, proposed = false }: { on: boolean[]; full?: boolean; proposed?: boolean }) {
   const { t } = useI18n()
   const last = on.lastIndexOf(true)
   const names = phaseKeys.filter((_, i) => on[i]).map((k) => t(k))
@@ -170,7 +172,16 @@ export function FollowThrough({ on, full = false }: { on: boolean[]; full?: bool
       ))}
     </div>
   )
-  if (!full) return line
+  // A row says its furthest stage in one word beside the dots, so five dots never need a legend.
+  if (!full)
+    return (
+      <span className="jc-ft-row" data-testid="row-stage">
+        {line}
+        <span className="jc-ft__stage" aria-hidden="true">
+          {t(proposed && last === 1 ? "rowStageNoticed" : (rowStage[last] ?? "phaseNone"))}
+        </span>
+      </span>
+    )
 
   return (
     <div className="flex items-center gap-3" data-testid="follow-through">
