@@ -194,7 +194,8 @@ export function buildSeed(now: number, base: SeedBase): Seed {
   const byId = (id: string) => allTasks.find((t) => t.id === id)?.title ?? null
   // Every open task whose due is past: a date-only due is late once its day is over, an instant
   // once it has passed. Listing them all keeps Today and the Tasks groups telling one story.
-  const pastDue = (t: Task) => t.due !== null && (t.due.length === 10 ? t.due < date(0) : Date.parse(t.due) < now)
+  // A task whose date is not fixed yet is never late: its date is a guess, not a deadline.
+  const pastDue = (t: Task) => t.due !== null && !t.due_uncertain && (t.due.length === 10 ? t.due < date(0) : Date.parse(t.due) < now)
   const overdue = allTasks.filter((t) => t.state !== "proposed" && pastDue(t)).map((t) => item(t.title ?? "", t.id))
   const dueToday = ["obl_bill01", "obl_a12", "obl_den01"].map((id) => item(byId(id) ?? "", id))
 

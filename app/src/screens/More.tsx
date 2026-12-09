@@ -444,7 +444,7 @@ function StatusRows({ rows, title, neutral = false }: { rows: StatusRow[]; title
                 <span>{code ? t(code) : t("codeUnknown")}</span>
                 {row.fix.length > 0 ? (
                   <>
-                    <span className="hy-secondary mt-1 block">{t("fixOnComputer")}</span>
+                    <FixHere className="hy-secondary mt-1 block" />
                     {/* Commands are literal data: under Details, never on the daily line. */}
                     <Details>
                       {row.fix.map((fix, i) => (

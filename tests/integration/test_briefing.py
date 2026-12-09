@@ -333,6 +333,16 @@ async def test_the_digest_lists_overdue_and_due_today_apart(w: World) -> None:
 
 
 @pytest.mark.anyio
+async def test_a_task_whose_date_is_not_fixed_is_never_overdue(w: World) -> None:
+    # AUDIT6: Today said "Overdue" over "Date not fixed yet". A guessed day is not a deadline.
+    guessed = TimeWindow(start=MORNING - timedelta(days=2), uncertain=True)
+    with w.store.writer.transaction() as conn:
+        conn.execute("UPDATE obligations SET due_json = ?", (guessed.model_dump_json(),))
+    digest = build_digest(w.store, w.ctx, w.clock.now(), BriefingKind.DAILY)
+    assert not digest.overdue and not any(t.late for t in digest.waiting)
+
+
+@pytest.mark.anyio
 async def test_the_weekly_review_covers_the_next_seven_days_and_stale_tasks(w: World) -> None:
     w.clock.set_wall(SUNDAY_EVENING)
     tomorrow = SUNDAY_EVENING + timedelta(days=3)

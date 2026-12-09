@@ -33,6 +33,16 @@ describe("demo bundle", () => {
     },
   )
 
+  test.each(["2026-12-09T03:00:00Z", "2026-12-09T08:00:00Z", "2026-12-09T23:30:00Z"])("a task whose date is not fixed is never listed as overdue (%s)", (instant) => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date(instant))
+    const today = get<Today>("/today")
+    const tasks = get<Tasks>("/tasks").tasks
+    const overdue = today.sections.find((s) => s.kind === "overdue")?.items ?? []
+    const uncertain = new Set(tasks.filter((t) => t.due_uncertain).map((t) => t.id))
+    expect(overdue.filter((i) => i.task_id !== null && uncertain.has(i.task_id))).toEqual([])
+  })
+
   test("the status counts are the ones Today and Tasks show", () => {
     const status = get<Status>("/status")
     const tasks = get<Tasks>("/tasks").tasks
@@ -69,7 +79,7 @@ describe("overdue", () => {
     const groups = groupTasks(tasks, get<Today>("/today"))
     const later = groups.find((g) => g.name === "later")?.tasks ?? []
     const now = Date.now()
-    const past = (t: Task) => t.due !== null && (t.due.length === 10 ? t.due < new Date(now).toISOString().slice(0, 10) : Date.parse(t.due) < now)
+    const past = (t: Task) => t.due !== null && !t.due_uncertain && (t.due.length === 10 ? t.due < new Date(now).toISOString().slice(0, 10) : Date.parse(t.due) < now)
     expect(later.filter(past).map((t) => t.title)).toEqual([])
     const overdue = groups.find((g) => g.name === "overdue")?.tasks.map((t) => t.title) ?? []
     expect(overdue).toContain("Hand in the project report")

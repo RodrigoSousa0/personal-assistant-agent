@@ -29,6 +29,14 @@ describe("fixes point at Setup on the computer", () => {
     expect(screen.queryByText("For the full checks, use the computer.")).toBeNull()
   })
 
+  test("loopback: a status problem with fix steps links into Setup", async () => {
+    mockApi({ "/checks": failure(404, "invalid_input", "Not found.") })
+    renderApp("#/more/status")
+    const problems = await screen.findByRole("region", { name: "To fix" })
+    expect(within(problems).getByRole("link", { name: "Fix it in Setup" })).toHaveAttribute("href", "#/more/setup")
+    expect(within(problems).queryByText("Fix this on the computer.")).toBeNull()
+  })
+
   test("lan: the old text stays", async () => {
     mockApi({ ...LAN, "/checks": failure(404, "invalid_input", "Not found.") })
     renderApp("#/more/status")
