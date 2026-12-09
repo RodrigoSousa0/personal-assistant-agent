@@ -9,6 +9,7 @@ import type {
   Memory,
   Pairing,
   Sources,
+  Status,
   Task,
   TaskDetail,
   TaskKind,
