@@ -33,13 +33,18 @@ function heldFor(text: string): ChatAnswer {
   const skill = /^\/skills enable (\S+)$/.exec(text)
   const sender = /^\/sources include-sender (\S+)$/.exec(text)
   const learning = text === "/skills learning on"
-  if (!skill && !sender && !learning) return heldAnswer
+  const refresh = /^\/sites refresh(?: (\S+))?$/.exec(text)
+  if (!skill && !sender && !learning && !refresh) return heldAnswer
   const id = `cnf_tool${toolHeld.length + 1}`
   const preview: ConfirmationItem["preview"] = skill
     ? [{ t: "fixed", origin: null, text: "Turn on the skill: ", altered: false }, { t: "quoted", origin: "owner", text: skillName(skill[1] ?? ""), altered: false }]
     : sender
       ? [{ t: "fixed", origin: null, text: "Read mail from this sender again: ", altered: false }, { t: "quoted", origin: "owner", text: sender[1] ?? "", altered: false }]
-      : [{ t: "fixed", origin: null, text: "Let John draft new routines from what you do", altered: false }]
+      : refresh
+        ? refresh[1]
+          ? [{ t: "fixed", origin: null, text: "Read trusted sites again soon: ", altered: false }, { t: "quoted", origin: "owner", text: refresh[1], altered: false }]
+          : [{ t: "fixed", origin: null, text: "Read trusted sites again soon: all trusted sites", altered: false }]
+        : [{ t: "fixed", origin: null, text: "Let John draft new routines from what you do", altered: false }]
   toolHeld.push({
     id,
     kind: "setup",
@@ -56,7 +61,7 @@ function heldFor(text: string): ChatAnswer {
 }
 
 /** A held command, as the router's table decides it (held_commands.py): these ask for a code. */
-const HELD = [/^\/memory forget \S+ confirm$/, /^\/skills enable /, /^\/skills learning on$/, /^\/sites (add|remove)/, /^\/sources include-sender /]
+const HELD = [/^\/memory forget \S+ confirm$/, /^\/skills enable /, /^\/skills learning on$/, /^\/sites (add|remove|refresh)/, /^\/sources include-sender /]
 
 const CONNECTIONS: Record<string, string> = { conn_gmail01: "Gmail", conn_cal01: "Google Calendar", conn_tg01: "Telegram" }
 const SOURCE_NAMES: Record<string, string> = { google_calendar: "Google Calendar", whatsapp: "WhatsApp" }
@@ -86,10 +91,6 @@ export function toolAnswer(text: string): ChatAnswer | null {
   if (HELD.some((pattern) => pattern.test(text))) return heldFor(text)
   const list = lists[text]
   if (list !== undefined) return reply(list)
-  // Reading the trusted sites again is not a change to the list, so no card asks for a code.
-  if (text === "/sites refresh") return reply("Read every trusted site again. 2 sites are up to date.")
-  const refresh = /^\/sites refresh (\S+)$/.exec(text)
-  if (refresh) return reply(`Read ${refresh[1]} again. It is up to date.`)
   // Gmail is signed out in these fixtures, so its test fails the way the real one says it does.
   const test = /^\/sources test (\S+)$/.exec(text)
   if (test?.[1] === "gmail") return reply("Gmail: the test failed. The sign-in expired. Sign in to Gmail again from Setup.")

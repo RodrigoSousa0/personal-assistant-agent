@@ -42,10 +42,15 @@ describe("AUDIT7 fixture answers", () => {
     expect(JSON.stringify(card.preview)).not.toContain("bill-reminders")
   })
 
-  test("reading the sites again is a plain answer, not a proposal to add a site", () => {
-    expect(say("/sites refresh")).toMatchObject({ kind: "command", reply: expect.stringContaining("Read every trusted site again") })
-    expect(toolHeld).toHaveLength(0)
-    expect(say("/sites add https://docs.example.org")).toMatchObject({ kind: "held" })
+  // The router holds a refresh (held_commands.py SITES_REFRESH); its card says what it is, in the
+  // words of card_parts.py, never a proposal to add a site.
+  test("reading the sites again asks for a code on a card that says it reads them again", () => {
+    expect(say("/sites refresh")).toMatchObject({ kind: "held" })
+    expect(JSON.stringify(toolHeld.at(-1)?.preview)).toContain("Read trusted sites again soon: all trusted sites")
+    expect(say("/sites refresh docs.example.org")).toMatchObject({ kind: "held" })
+    const one = JSON.stringify(toolHeld.at(-1)?.preview)
+    expect(one).toContain("Read trusted sites again soon: ")
+    expect(one).toContain("docs.example.org")
   })
 
   test("source test, pause and plan answer in their own words", () => {
