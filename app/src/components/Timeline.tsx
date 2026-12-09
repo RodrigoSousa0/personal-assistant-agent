@@ -122,7 +122,11 @@ export function Timeline(props: { date: string; zone: string; marks: Mark[] }) {
             <li key={mark.key} className="flex items-baseline gap-3 text-sm text-ink">
               <span className="hy-num w-11 shrink-0  text-ink-muted">{formatTime(mark.at.toISOString(), props.zone)}</span>
               <span className="min-w-0 flex-1 break-words">{mark.label ?? t("hidden")}</span>
-              <span className="hy-meta shrink-0">{t(kindKeys[mark.kind])}</span>
+              {/* The mark's own shape beside its kind, so the list is the timeline's legend. */}
+              <span className="hy-meta inline-flex shrink-0 items-center gap-1.5" data-testid="glance-kind">
+                <span className={`inline-block size-2.5 ${shapes[mark.kind]}`} aria-hidden="true" />
+                {t(kindKeys[mark.kind])}
+              </span>
             </li>
           ))}
         </ul>
