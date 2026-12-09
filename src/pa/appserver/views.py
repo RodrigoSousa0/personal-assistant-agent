@@ -389,7 +389,9 @@ def tasks(d: ViewDeps) -> dict[str, object]:
                 "due": _due_json(item.due),
                 "due_is": "by" if item.due_prefix else "at",
                 "due_uncertain": item.uncertain,
-                "prepared": (found.obligation_id, found.revision) in prepared,
+                # Stored flight options alone are a preparation too, as the task page shows them.
+                "prepared": (found.obligation_id, found.revision) in prepared
+                or bool(stored_offers(d.store, d.ctx, found)),
                 "updated_at": _utc_text(found.updated_at),
                 "same_source_as": list(item.same_source_as),
             }

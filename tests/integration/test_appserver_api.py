@@ -795,6 +795,21 @@ def test_options_without_preparation_text_still_make_a_preparation_and_none_is_a
     assert marker["options"] == []
 
 
+def test_a_task_with_options_but_no_preparation_text_is_prepared_in_the_list(
+    rig: Rig, api_client: TestClient
+) -> None:
+    # The list said "not prepared" while the page showed the options (a 2.5.0 known limit).
+    other = rig.task_ids["due_today"]
+
+    def prepared() -> bool:
+        rows = get_json(api_client, "/api/v1/tasks")["tasks"]
+        return next(t for t in rows if t["id"] == other)["prepared"]
+
+    assert prepared() is False
+    put_offers(rig, other, [flight(1, 12_000, 20)])
+    assert prepared() is True
+
+
 def test_the_task_page_has_evidence_history_reminders_preparation_and_actions(
     rig: Rig, api_client: TestClient
 ) -> None:
