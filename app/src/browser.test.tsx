@@ -24,6 +24,15 @@ describe("the sites list", () => {
     expect(within(await screen.findByTestId("setup-essentials")).queryByText("School and other sites")).toBeNull()
   })
 
+  test("only a site whose page changed tells the owner the next step", async () => {
+    mockApi()
+    renderApp("#/more/setup/browser")
+    const planner = await row("site_planner")
+    expect(planner.getByTestId("site-changed-next")).toHaveTextContent("Save the page (Ctrl+S, 'Webpage, complete') and send it to the developer")
+    expect(planner.getByTestId("site-changed-next")).toHaveTextContent("keeps trying at each pass")
+    for (const id of ["site_leho", "site_portal", "site_thesis"]) expect((await row(id)).queryByTestId("site-changed-next")).toBeNull()
+  })
+
   test("each site shows its name, host and one plain line for its state, with the four controls", async () => {
     mockApi()
     renderApp("#/more/setup/browser")

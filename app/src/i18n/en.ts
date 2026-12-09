@@ -1009,6 +1009,8 @@ export const en = {
   browserStateOkOne: "Reading fine · 1 deadline · checked {when}",
   browserStateSignedOut: "Signed out — sign in again",
   browserStateChanged: "The page changed — John can't read it yet",
+  browserChangedNext:
+    "The site's layout no longer matches what John was set up to read. John keeps trying at each pass; open the page yourself for now. Save the page (Ctrl+S, 'Webpage, complete') and send it to the developer so the reader can be fixed.",
   browserStateNever: "Not read yet",
   browserStatePending: "Waiting for your OK",
   browserSignIn: "Sign in",
