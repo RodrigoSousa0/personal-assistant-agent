@@ -34,6 +34,7 @@ import { lookup } from "@/lib/lookup"
 import { dur, ease } from "@/lib/motion"
 import { whereRan } from "@/lib/proof"
 import { hrefFor, type MoreSub } from "@/lib/route"
+import { setupHref } from "./setup/common"
 import { useToasts } from "@/state/toasts"
 import { SourceControls } from "@/components/SourceControls"
 import { DevicesScreen } from "./Devices"
@@ -238,6 +239,29 @@ function SourceHealth({ sources }: { sources: Source[] }) {
   )
 }
 
+/** Which Setup screen repairs a source; the names are the server's own provider labels, so this
+ * is a lookup on a fixed identifier, not a reading of owner text. */
+const SOURCE_SETUP: Record<string, string> = {
+  gmail: "google",
+  calendar: "google",
+  "google calendar": "google",
+  whatsapp: "whatsapp",
+  telegram: "telegram",
+}
+const sourceSetupPart = (name: string): string | undefined => SOURCE_SETUP[name.trim().toLowerCase()]
+
+/** On the computer the fix is a link into Setup; on a phone it is where to go. */
+function FixHere({ part, className }: { part?: string; className?: string }) {
+  const { t } = useI18n()
+  const loopback = useLoopback()
+  if (!loopback) return <span className={className}>{t("fixOnComputer")}</span>
+  return (
+    <a href={setupHref(part)} className={`${className ?? ""} font-medium underline underline-offset-2`}>
+      {t("fixInSetup")}
+    </a>
+  )
+}
+
 function SourceRow({ source }: { source: Source }) {
   const { t, zone } = useI18n()
   const tone = source.state === "ok" ? "positive" : source.state === "failing" ? "warning" : undefined
@@ -264,7 +288,7 @@ function SourceRow({ source }: { source: Source }) {
         {/* The server's fix names a command, so the daily line says where; the steps are Details. */}
         {source.fix ? (
           <>
-            <span className="hy-secondary block">{t("fixOnComputer")}</span>
+            <FixHere className="hy-secondary block" part={sourceSetupPart(source.name)} />
             <Details>
               <p className="jc-code">{source.fix}</p>
             </Details>
@@ -388,7 +412,7 @@ function CopyButton({ text }: { text: string }) {
         onClick={() => {
           navigator.clipboard.writeText(text).then(
             () => toasts.push({ text: t("copied") }),
-            () => undefined,
+            () => toasts.push({ text: t("copyFailed"), tone: "danger" }),
           )
         }}
       >
@@ -446,6 +470,14 @@ function StatusRows({ rows, title, neutral = false }: { rows: StatusRow[]; title
   )
 }
 
+const conditionKeys = { baseline: "condBaseline" } as const
+
+/** The evaluation condition in words; one the app does not know reads as a plain "Test set". */
+function conditionLabel(t: T, condition: string): string {
+  const key = lookup(conditionKeys, condition)
+  return t(key ?? "condOther")
+}
+
 /** A fraction with denominator 0 is undefined: "n/a", never 0 percent. */
 function fractionText(t: T, f: Fraction): string {
   return f.denominator === 0 ? t("testedNa") : t("testedFraction", { n: f.numerator, d: f.denominator })
@@ -464,7 +496,7 @@ function TestedBlock({ evidence }: { evidence: StatusEvidence }) {
       </p>
       {evidence.conditions.map((c) => (
         <dl key={c.condition} className="hy-kv">
-          <dt>{c.condition}</dt>
+          <dt>{conditionLabel(t, c.condition)}</dt>
           <dd className="hy-num">{t("testedRuns", { valid: c.valid, executed: c.executed })}</dd>
           <dt>{t("testedPrecision")}</dt>
           <dd className="hy-num">{fractionText(t, c.detection_precision)}</dd>
@@ -477,6 +509,18 @@ function TestedBlock({ evidence }: { evidence: StatusEvidence }) {
         </dl>
       ))}
     </>
+  )
+}
+
+/** The full checks run from Setup on the computer; elsewhere the owner is told where to go. */
+function ChecksFooter() {
+  const { t } = useI18n()
+  const loopback = useLoopback()
+  if (!loopback) return <Waiting feature="checks" />
+  return (
+    <a href={setupHref("doctor")} className="font-medium underline underline-offset-2">
+      {t("runFullChecks")}
+    </a>
   )
 }
 
@@ -518,7 +562,7 @@ function StatusScreen() {
                   <TestedBlock evidence={data.evidence} />
                 </section>
               ) : null}
-              <Waiting feature="checks" />
+              <ChecksFooter />
             </section>
           )
         }}
@@ -606,6 +650,7 @@ function Row(props: { id: string; title: string; hint?: string; control?: string
 
 function SettingsScreen() {
   const { t } = useI18n()
+  const loopback = useLoopback()
   const { theme, setTheme, solid, setSolid, signOut } = useApp()
   return (
     <>
@@ -637,7 +682,7 @@ function SettingsScreen() {
           />
         </Row>
         <hr className="hy-divider" />
-        <Row id="set-out" title={t("signOut")} hint={t("signOutHint")}>
+        <Row id="set-out" title={t("signOut")} hint={loopback ? undefined : t("signOutHint")}>
           <button type="button" className="hy-btn hy-btn--danger min-h-12 lg:min-h-10" onClick={() => void signOut(false)}>
             {t("signOut")}
           </button>
@@ -706,11 +751,16 @@ function Sub(props: { title: string; intro?: string; children: ReactNode }) {
 }
 
 /** Fix steps are literal commands: folded away, each with Copy where the browser allows it. */
-function FixSteps({ fix }: { fix: { command: string | null; note: string | null }[] }) {
+function FixSteps({ fix, part }: { fix: { command: string | null; note: string | null }[]; part?: string }) {
   const { t } = useI18n()
+  const loopback = useLoopback()
   return (
     <div className="mt-1">
-      <p className={`text-[14px] ${muted}`}>{t("fixOnComputer")}</p>
+      {part !== undefined && loopback ? (
+        <FixHere className={`block text-[14px] ${muted}`} part={part} />
+      ) : (
+        <p className={`text-[14px] ${muted}`}>{t("fixOnComputer")}</p>
+      )}
       <Fold label={t("details")}>
         <div className="flex flex-col gap-1.5">
           {fix.map((f, i) => (
@@ -792,9 +842,9 @@ function PhoneStatus() {
                       {data.evidence.conditions.map((c) => (
                         <KV
                           key={c.condition}
-                          label={c.condition}
+                          label={conditionLabel(t, c.condition)}
                           rows={[
-                            { label: c.condition, value: t("testedRuns", { valid: c.valid, executed: c.executed }) },
+                            { label: conditionLabel(t, c.condition), value: t("testedRuns", { valid: c.valid, executed: c.executed }) },
                             { label: t("testedPrecision"), value: fractionText(t, c.detection_precision) },
                             { label: t("testedRecall"), value: fractionText(t, c.primary_recall) },
                             { label: t("testedPolicy"), value: fractionText(t, c.policy_valid_success) },
@@ -807,7 +857,7 @@ function PhoneStatus() {
                 </Section>
               </div>
             ) : null}
-            <Waiting feature="checks" />
+            <ChecksFooter />
           </div>
         )}
       </DataView>
@@ -881,7 +931,7 @@ function PhoneSources() {
                       </>
                     }
                     trailing={<span className={`shrink-0 text-[14px] font-medium ${toneText[sourceTone[x.state]]}`}>{t(sourceKeys[x.state])}</span>}
-                    after={x.fix ? <div className="-mt-1 pr-3.5 pb-3 pl-[58px]"><FixSteps fix={[{ command: x.fix, note: null }]} /></div> : null}
+                    after={x.fix ? <div className="-mt-1 pr-3.5 pb-3 pl-[58px]"><FixSteps fix={[{ command: x.fix, note: null }]} part={sourceSetupPart(x.name)} /></div> : null}
                   />
                 ))}
               </KitList>
@@ -896,6 +946,7 @@ function PhoneSources() {
 
 function PhoneSettings() {
   const { t } = useI18n()
+  const loopback = useLoopback()
   const { theme, setTheme, solid, setSolid, signOut } = useApp()
   return (
     <Sub title={t("settingsTitle")}>
@@ -916,7 +967,7 @@ function PhoneSettings() {
         </Setting>
       </div>
       <Section title={t("signOut")}>
-        <p className={`px-1 text-[14px] ${muted}`}>{t("signOutHint")}</p>
+        {loopback ? null : <p className={`px-1 text-[14px] ${muted}`}>{t("signOutHint")}</p>}
         <button type="button" className={`${btn.danger} w-full`} onClick={() => void signOut(false)}>
           {t("signOut")}
         </button>
