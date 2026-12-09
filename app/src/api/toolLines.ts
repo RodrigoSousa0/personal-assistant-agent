@@ -115,3 +115,42 @@ export function connectionChoices(reply: string | null, verb: "pause" | "resume"
   }
   return found
 }
+
+export interface WorkflowRow {
+  name: string
+  effect: "reads" | "changes"
+  /** The router's state word: active, checked, draft, off, stale or archived. */
+  state: string
+  pinned: boolean
+  uses: number
+  needsConfirmation: boolean
+}
+
+const WORKFLOW_STATES = ["active", "checked", "draft", "off", "stale", "archived"]
+
+/**
+ * The rows of the router's `/workflows` list. The router writes each as two spaces, then
+ * `name · reads|changes · state [· pinned] · last used X · N uses [...]` (code-written, from closed
+ * words); any line that does not have that shape is skipped, so no owner or model text is read as
+ * structure. An empty result means the reply was not recognised and the caller keeps the text.
+ */
+export function parseWorkflowRows(reply: string | null): WorkflowRow[] {
+  const rows: WorkflowRow[] = []
+  for (const text of (reply ?? "").split("\n")) {
+    if (!text.startsWith("  ") || text.startsWith("   ")) continue
+    const parts = text.trim().split(" \u00b7 ")
+    const [rowName, effect, state] = parts
+    const uses = parts.find((p) => /^\d+ uses?$/.test(p))
+    if (!rowName || !NAME.test(rowName) || (effect !== "reads" && effect !== "changes")) continue
+    if (state === undefined || !WORKFLOW_STATES.includes(state) || uses === undefined) continue
+    rows.push({
+      name: rowName,
+      effect,
+      state,
+      pinned: parts.includes("pinned"),
+      uses: Number.parseInt(uses, 10),
+      needsConfirmation: parts.includes("needs your confirmation"),
+    })
+  }
+  return rows
+}

@@ -24,6 +24,9 @@ export const heldAnswer: ChatAnswer = {
 /** A held command, as the router's table decides it (held_commands.py): these ask for a code. */
 const HELD = [/^\/memory forget \S+ confirm$/, /^\/skills enable /, /^\/skills learning on$/, /^\/sites (add|remove|refresh)/, /^\/sources include-sender /]
 
+const WF_HEAD = "Workflows · routines John AI learned from what you asked\n\n✓ 2 learned, 1 on."
+const WF_FOOT = "/workflows <name> shows one; /workflows off|on|delete|pin|unpin <name> changes it."
+
 const lists: Record<string, string> = {
   // The router's fixed replies (conversation_text.py, bare_commands.py): a command that is not a
   // task verb must not answer with the task fixture's "Done: Pay the electricity bill.".
@@ -31,8 +34,9 @@ const lists: Record<string, string> = {
   "/stop": "Nothing is running.",
   "/help": "Ask me anything, or send /tasks, /memory, /new or /stop.",
   "/memory": "Memory: 4 notes. Open the Memory page to read them.",
-  "/workflows": "Workflows John learned:\nweekly-digest · reads · on\nbook-gym · changes · off",
-  "/workflows all": "Workflows John learned:\nweekly-digest · reads · on\nbook-gym · changes · off\nold-trip · reads · archived",
+  // The router's real row shape (action_workflows/commands_service.py `render`).
+  "/workflows": `${WF_HEAD}\n  weekly-digest · reads · active · last used 3 Dec · 4 uses\n  book-gym · changes · off · last used never · 0 uses\n\n${WF_FOOT}`,
+  "/workflows all": `${WF_HEAD}\n  weekly-digest · reads · active · last used 3 Dec · 4 uses\n  book-gym · changes · off · last used never · 0 uses\n  old-trip · reads · archived · last used 1 Oct · 2 uses\n\n${WF_FOOT}`,
   "/sites": "Trusted sites:\nexample.org · read 2 days ago\ntransit.example.net · never read",
   "/mcp": "MCP servers John AI may use:\npa-context-v1: built in, 6 tools\nnotes-demo: ready, 2 tools",
   "/sources senders": "Excluded senders (1):\n@newsletters.example.com",

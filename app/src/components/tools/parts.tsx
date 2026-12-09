@@ -101,10 +101,12 @@ export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: 
     event.preventDefault()
     press(0)
   }
+  const anyHint = props.fields.some((f) => f.hint)
+  const nothingToSend = !props.disabled && props.buttons.every((b) => lineOf(b) === null)
   const armedButton = armed === null ? undefined : props.buttons[armed]
   return (
     <form className="hy-stack gap-2" onSubmit={submit} aria-label={props.legend}>
-      <div className="hy-row gap-2">
+      <div className="hy-row items-start gap-2">
         {props.fields.map((field, i) => (
           <span key={field.label} className="hy-stack min-w-0 flex-1 gap-1 basis-40">
             <label className={phone ? kit.label : "hy-meta"} htmlFor={`${base}-${i}`}>
@@ -128,6 +130,11 @@ export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: 
               <span id={`${base}-${i}-hint`} className={phone ? `text-[14px] ${kit.muted}` : "hy-meta"}>
                 {field.hint}
               </span>
+            ) : anyHint ? (
+              // Reserves the hint row so fields side by side keep their inputs on one line.
+              <span aria-hidden="true" className={phone ? `text-[14px] ${kit.muted}` : "hy-meta"}>
+                &nbsp;
+              </span>
             ) : null}
           </span>
         ))}
@@ -145,6 +152,7 @@ export function ToolForm(props: { legend: string; fields: ToolField[]; buttons: 
           </button>
         ))}
       </div>
+      {nothingToSend ? <p className={phone ? `text-[14px] ${kit.muted}` : "hy-meta"}>{t("tcFillFirst")}</p> : null}
       {armedButton ? (
         <p className={phone ? `${kit.card} flex flex-wrap items-center gap-2 p-4 [&>button]:flex-1` : "hy-banner hy-banner--warning w-auto"} role="alert">
           <span className={phone ? `w-full text-[16px] leading-[22px] ${kit.strong}` : "hy-banner__body"}>{armedButton.confirm}</span>

@@ -4,6 +4,7 @@ import { ApiError } from "@/api/client"
 import { exportMemory, setup, type ServiceState, type SetupSettings, type UpdateState } from "@/api/setup"
 import { useResource } from "@/api/useResource"
 import { Badge, DataView, Text } from "@/components/ui"
+import { formatTime } from "@/lib/format"
 import { useI18n } from "@/i18n"
 import { asError, Done, HeldCard, JobFailed, Panel, Problem, SetupPage, useJob, useOnce } from "./common"
 
@@ -233,7 +234,8 @@ export function ServiceSetup() {
  * the check again after the answer (the card's answer refreshes every open read).
  */
 export function UpdateSetup() {
-  const { t } = useI18n()
+  const { t, zone } = useI18n()
+  const [checkedAt, setCheckedAt] = useState<string | null>(null)
   const resource = useResource<UpdateState>("/setup/update", null)
   const [held, setHeld] = useState<string | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
@@ -265,9 +267,10 @@ export function UpdateSetup() {
             ) : (
               <Done>{t("setupUpToDate")}</Done>
             )}
-            <button type="button" className="hy-btn min-h-12 w-fit lg:min-h-10" onClick={resource.retry}>
+            <button type="button" className="hy-btn min-h-12 w-fit lg:min-h-10" onClick={() => void resource.retry().then(() => setCheckedAt(new Date().toISOString()))}>
               {t("setupUpdateCheck")}
             </button>
+            {checkedAt ? <p className="hy-meta" role="status">{t("setupCheckedAt", { time: formatTime(checkedAt, zone) })}</p> : null}
             <Problem error={error} />
           </Panel>
         )}
