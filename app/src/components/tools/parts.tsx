@@ -19,7 +19,7 @@ export function useToolLine() {
   const [reply, setReply] = useState<string | null>(null)
   const [heldId, setHeldId] = useState<string | null>(null)
   const send = async (line: string): Promise<ChatAnswer | null> => {
-    const answer = await actions.run(line)
+    const answer = await actions.run(line, undefined, { quiet: true })
     if (answer === null) return null
     setReply(answer.kind === "command" ? answer.reply : null)
     setHeldId(answer.kind === "held" ? answer.confirmation_id : null)

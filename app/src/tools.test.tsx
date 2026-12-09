@@ -322,6 +322,14 @@ describe("the Sources controls", () => {
     ])
   })
 
+  test("AUDIT6 B2: a tool line answers inline only, with no toast", async () => {
+    const { calls } = api({ "POST /chat/messages": ok({ ...answers.command, reply: "No senders are excluded." }) })
+    const controls = await sources()
+    await go(within(controls).getByRole("button", { name: "Show excluded senders" }), calls)
+    expect(await within(controls).findByText("No senders are excluded.")).toBeInTheDocument()
+    expect(document.querySelector(".hy-toast")).toBeNull()
+  })
+
   test("with the commands route waiting there are no controls to press", async () => {
     const { calls } = mockApi()
     const controls = await sources()
