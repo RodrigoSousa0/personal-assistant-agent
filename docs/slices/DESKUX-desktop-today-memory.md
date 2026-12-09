@@ -66,5 +66,7 @@ record and its screenshots.
 
 ## Integration
 
-- Merged as commit: see the commit named in the final line below.
-- Owner: pull `main` on the laptop; the rebuilt app is in the commit "DESKUX: rebuild the served app".
+- Merged to `main` as `306b100` (source and tests) and `9dfb4d8` (DESKUX: rebuild the served app),
+  rebased on `cbe1977` (AUDIT7 commits that touched no app files).
+- The full Python gate was not run locally (owner's call: it takes too long); CI on `main` runs it.
+- Owner: pull `main` on the laptop (at or after `9dfb4d8`) to get the rebuilt app.
