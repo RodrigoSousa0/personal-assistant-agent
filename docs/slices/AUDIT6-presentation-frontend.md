@@ -94,3 +94,30 @@ with Save (OK).
 
 **Phone (390 px)**: tab bar named, Answer sheet works, no sideways scroll (OK) · duplicate
 "Waiting for your OK" and the footer under a collapsed list (batch 3).
+
+## Beyond the screens: system risks for the demo
+
+A second pass followed the flagship flow, start and stop, sources, the Claude API path, approvals,
+the phone and the docs, by reading the code and running the offline commands (`john fixture
+run|d4|d5|g1|g2`, `doctor`, `status`, `app`) in a scratch data folder. `john run` itself could not
+start here: setup needs the Windows Credential Manager.
+
+| # | Risk | Verdict |
+|---|---|---|
+| S1 | The checklist's flagship message "vens a Lisboa no Natal?" can never give flight options: a trip is searched only with one certain day (`research.py` `DATE_UNCLEAR`), and "Natal" alone is a period | fixed in `docs/demo.md` (new step 3b) and `final-acceptance.md` 3.3: "Vens passar o Natal a Lisboa? Chegamos dia 20 de dezembro.", answered "Sim!" by the owner or `/accept`ed |
+| S2 | The synthetic flight site answers one search only: BRU to LIS on 2026-12-20 (`browser/fixtures/sites/__init__.py`); any other day, origin, or a demo after 20 Dec gives "no flight options" | documented in the demo step; not changed (the fixture is shared with the evaluation and its tests) |
+| S3 | A bad `.env` value (`PA_MODE=demo`, `PA_RUN_WHATSAPP_INTERVAL_S=10s`) crashed every command with a Python traceback | fixed: one line `invalid_input: <KEY> in <file> is not valid: <reason>`, never the value |
+| S4 | A second `john run` printed "started", then a typed lock failure | fixed: one plain sentence, "John AI is already running ... press Ctrl-C in its window" |
+| S5 | Onboard, setup and connect refused with "john run is active; it will sync on its own" | fixed: "john run is running; stop it first (Ctrl-C in its window)"; the sync wording stays for `sync --now` |
+| S6 | `john stop` sounds like "stop John" but ends the current answer | fixed: its help says how to stop John itself |
+| S7 | `john run` from a shell that dies (SIGHUP) stopped without a drain; no documented stop path for a hidden run | fixed: SIGHUP drains like SIGTERM; `docs/setup.md` section 11 "Stopping John" (Ctrl-C; a run the desktop app started hidden survives tray Quit and is ended in Task Manager, abruptly) |
+| S8 | `fixture run --triage` without Ollama ended in a bare `failure=source_unavailable` | fixed: a last line says to start Ollama and run `john doctor --load` |
+| S9 | Gmail newsletters and policy updates become suggested tasks | not changed: Gmail's Updates category also holds booking confirmations and bank notices, and the owner decided (`gmail_filter.py`) that `List-Unsubscribe` alone must not filter. A structural fix is a typed "automated" flag from triage, which needs a core type, a migration and a prompt measured on the GPU. Workaround: `john sources exclude-sender <address>` and Not needed |
+| S10 | The same deadline suggested twice (one email thread restating it) | fixed for deadlines and bills: a dated restatement in the same window links to the one open task instead of making a second; two distinct meetings on one day stay apart. A restatement from a *different* thread of the same sender is still a second task |
+| S11 | The Leho (Canvas) reader was written for a guessed layout (`bundled_leho_workflow`: a "To Do" heading, `ul.to-do-list > li`, `<time datetime>`) and never checked against real Canvas, which shows due dates as text | not changed, by design: it stops as "the page changed" instead of guessing. The Sites screen now says what to do next (batch 3). The fix needs the owner's saved Leho page, to write selectors from it |
+| S12 | `john update` while `john run` runs is not refused (Windows may fail to replace `john.exe`) | not changed; checklist item below |
+
+Checked and fine: Claude API failures reach the owner as plain typed sentences (key missing, credit,
+budget, unreachable, rate) with no fallback to the other provider; the app server answers a
+generic `failed` with no traceback; Telegram refusals never echo an exception; the g2 replay shows
+no dispatch before approval and a replayed approval refused.
