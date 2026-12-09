@@ -112,7 +112,7 @@ start here: setup needs the Windows Credential Manager.
 | S7 | `john run` from a shell that dies (SIGHUP) stopped without a drain; no documented stop path for a hidden run | fixed: SIGHUP drains like SIGTERM; `docs/setup.md` section 11 "Stopping John" (Ctrl-C; a run the desktop app started hidden survives tray Quit and is ended in Task Manager, abruptly) |
 | S8 | `fixture run --triage` without Ollama ended in a bare `failure=source_unavailable` | fixed: a last line says to start Ollama and run `john doctor --load` |
 | S9 | Gmail newsletters and policy updates become suggested tasks | not changed: Gmail's Updates category also holds booking confirmations and bank notices, and the owner decided (`gmail_filter.py`) that `List-Unsubscribe` alone must not filter. A structural fix is a typed "automated" flag from triage, which needs a core type, a migration and a prompt measured on the GPU. Workaround: `john sources exclude-sender <address>` and Not needed |
-| S10 | The same deadline suggested twice (one email thread restating it) | fixed for deadlines and bills: a dated restatement in the same window links to the one open task instead of making a second; two distinct meetings on one day stay apart. A restatement from a *different* thread of the same sender is still a second task. Trade-off (review finding): two *different* deadlines due the same day in one thread now become one task, with the second message's line added to its evidence; we judged that rarer than the duplicate seen in the live test |
+| S10 | The same deadline suggested twice (one email thread restating it) | not fixed. A rule that linked a dated deadline or bill to the one open task of that kind and day in the same source was built and then reverted: it also merged *different* deadlines due the same day (the review warned; `test_chat_provenance` showed 20 errands collapsing into one). A visible duplicate the owner can dismiss is safer than a lost obligation. A real fix needs evidence that both lines quote the same date, not just the same day |
 | S11 | The Leho (Canvas) reader was written for a guessed layout (`bundled_leho_workflow`: a "To Do" heading, `ul.to-do-list > li`, `<time datetime>`) and never checked against real Canvas, which shows due dates as text | not changed, by design: it stops as "the page changed" instead of guessing. The Sites screen now says so under the state: the layout no longer matches, John keeps trying at each pass, open the page yourself, and save it (Ctrl+S, complete) for the reader to be fixed. The fix needs the owner's saved Leho page, to write selectors from it |
 | S12 | `john update` while `john run` runs is not refused (Windows may fail to replace `john.exe`) | not changed; checklist item below |
 
@@ -163,7 +163,7 @@ Telegram texts reviewed and three fixed; `john --help` shortened by the cleanup 
 verbs hidden, `docs/superpowers` and old explainers moved under `docs/delivery/archive/`).
 
 Remains, by decision or for lack of the owner's data: the Gmail automated-mail flag (S9, needs a
-core type, a migration and a GPU-measured prompt); duplicate suggestions across different email
-threads (S10); the real Leho selectors (S11, needs the saved page); a fixture flight site that
+core type, a migration and a GPU-measured prompt); duplicate suggestions of one deadline (S10,
+reverted); the real Leho selectors (S11, needs the saved page); a fixture flight site that
 answers any date (S2); `john update` not refusing while `john run` runs (S12); a stop button for
 a hidden run (S7, documented instead). Nothing here was checked against the live install.

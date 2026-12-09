@@ -35,7 +35,7 @@ what remains: [AUDIT6-presentation-frontend.md](../slices/AUDIT6-presentation-fr
 |---|---|---|---|---|
 | MEMUI | a person's role (`about`) under the name and in chat search, People/Plans/Other panels, a labelled two-column memory map | `slice/memui-people-and-map` | in_progress | fixture_only |
 | APPFIX | Status and Setup tell the truth without a keyring read per poll (Telegram from its files, the Claude key "not checked here"), no raw codes, WhatsApp `is_connected` awaited, chat source chips collapsed, Devices, More, Activity and Browser form fixes | `slice/appfix-status-truth` | in_progress | fixture_only |
-| AUDIT6 | task rows with a stage word and due distance, desktop columns, timeline legend, honest flight copy, Disconnect by key, tool answers once, Advanced routines as rows, Yes off until the code is whole, same-day duplicate deadline/bill linked, shorter `john --help`, plain `.env`/second-run/busy lines, SIGHUP drains, flagship demo script with a message that works | `slice/audit6-*` | in_progress | fixture_only |
+| AUDIT6 | task rows with a stage word and due distance, desktop columns, timeline legend, honest flight copy, Disconnect by key, tool answers once, Advanced routines as rows, Yes off until the code is whole, shorter `john --help`, plain `.env`/second-run/busy lines, SIGHUP drains, flagship demo script with a message that works | `slice/audit6-*` | in_progress | fixture_only |
 
 ## Delivery 2.5.0 — 6 December 2026 (evening merges on `main`, up to `b2b8c2b`)
 
