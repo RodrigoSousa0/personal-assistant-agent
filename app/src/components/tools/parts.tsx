@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type ReactNode } from "react"
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react"
 import type { ChatAnswer } from "@/api/types"
 import { tryLine } from "@/api/toolLines"
 import { ConfirmationCard } from "@/components/ConfirmationCard"
@@ -32,9 +32,15 @@ export function useToolLine() {
 export function ReplyText({ text }: { text: string | null }) {
   const { t } = useI18n()
   const phone = useLayout() === "phone"
+  // The answer is drawn under the whole section, often below the button's fold: bring it into view
+  // when it arrives, so the button visibly did something.
+  const box = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (text) box.current?.scrollIntoView?.({ block: "nearest" })
+  }, [text])
   if (text === null || text === "") return null
   return (
-    <figure className="hy-stack gap-1">
+    <figure ref={box} className="hy-stack gap-1">
       <figcaption className={phone ? kit.label : "hy-meta"}>{t("tcReply")}</figcaption>
       <pre className={phone ? "whitespace-pre-wrap break-words rounded-kit-md bg-kit-muted p-3 text-[14px] text-kit-fg" : "hy-secondary whitespace-pre-wrap break-words border border-line p-3 text-ink"} role="status">
         {text}
