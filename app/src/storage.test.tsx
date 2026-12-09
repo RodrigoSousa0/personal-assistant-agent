@@ -17,7 +17,8 @@ import { ALL, mockApi, ok, openApproval, renderApp, withFeatures } from "@/test/
 // Acceptance 20: the browser keeps no John data, and uses no notification, database or worker.
 
 // APP-7 adds the collapsed-sidebar preference, a layout word like the theme ("1" or "0").
-const ALLOWED = ["john_session_token", "john.theme", "john.solid", "john.place", "john.rail"]
+// DESKUX adds the folded sections, a list of fixed section words ("today.overdue").
+const ALLOWED = ["john_session_token", "john.theme", "john.solid", "john.place", "john.rail", "john.folds"]
 
 const spies = {
   notification: vi.fn(),
@@ -107,6 +108,10 @@ describe("storage", () => {
     await within(card).findByTestId("app-code")
     window.location.hash = "#/memory"
     fireEvent.click(await screen.findByRole("button", { name: "Tell John something to remember" }))
+    // A folded section keeps its section word only (DESKUX).
+    window.location.hash = "#/memory"
+    fireEvent.click(within(await screen.findByRole("heading", { name: /^About you/ })).getByRole("button"))
+    expect(window.localStorage.getItem("john.folds")).toBe('["memory.about"]')
 
     const keys = Object.keys(window.localStorage)
     expect(keys.filter((k) => !ALLOWED.includes(k))).toEqual([])

@@ -7,8 +7,9 @@ import { useResource } from "@/api/useResource"
 import { layoutMemory, MemoryMap, type MapNode } from "@/components/MemoryMap"
 import { MemoryTimeline } from "@/components/MemoryTimeline"
 import { HeldCard } from "@/components/tools/parts"
+import { FoldPanel } from "@/components/Fold"
 import { Waiting } from "@/components/Waiting"
-import { Badge as Pill, DataView, EmptyState, SectionTitle, SegmentedControl, Text } from "@/components/ui"
+import { Badge as Pill, DataView, EmptyState, SegmentedControl, Text } from "@/components/ui"
 import { useI18n, type T } from "@/i18n"
 import { formatInstant, readableNotes, valueText } from "@/lib/format"
 import { digestKindLabel, factTitle, predicateLabel, relationLabel, skillName, sourceLabel } from "@/lib/labels"
@@ -18,7 +19,7 @@ import { hrefFor, navigate } from "@/lib/route"
 import { useNow } from "@/lib/useNow"
 import { useActions } from "@/state/actions"
 import { useChat } from "@/state/chat"
-import { btn, card, Empty, List as KitList, muted, Page, Row, SearchField, Section, Segmented, strong, toneText } from "@/phone/ui"
+import { btn, card, Empty, FoldSection, List as KitList, muted, Page, Row, SearchField, Segmented, strong, toneText } from "@/phone/ui"
 
 // The mail providers a digest line can come from (`fake_mail` and `mail_fixture` in demo mode).
 const MAIL_PROVIDERS: ReadonlySet<string> = new Set(["gmail", "fake_mail", "mail_fixture"])
@@ -568,26 +569,25 @@ function ItemRow({ item, sub, extra, domId }: { item: Item; sub?: ReactNode; ext
   )
 }
 
-function Panel(props: { id: string; title: string; count?: number; hint?: string; children: ReactNode }) {
+/**
+ * One section of the List. Each folds from its heading and stays folded across visits (DESKUX); a
+ * search holds every section open, since a match inside a folded one would read as no match.
+ */
+function Panel(props: { id: string; title: string; count?: number; hint?: string; searching: boolean; children: ReactNode }) {
+  const name = `memory.${props.id.replace(/^mem-/, "")}`
   if (useLayout() === "phone")
     return (
-      <Section title={props.title} count={props.count}>
+      <FoldSection name={name} title={props.title} count={props.count} forceOpen={props.searching}>
         {props.hint ? <p className={`-mt-1 px-1 text-[14px] ${muted}`}>{props.hint}</p> : null}
         <div className={`${card} [&>ul>li+li]:border-t [&>ul>li+li]:border-kit-border`} tabIndex={-1} data-forget-focus="">
           {props.children}
         </div>
-      </Section>
+      </FoldSection>
     )
   return (
-    <section className="hy-glass hy-glass--card john-panel" aria-labelledby={props.id} tabIndex={-1} data-forget-focus="">
-      <div className="jc-panel-head flex-wrap">
-        <SectionTitle id={props.id} count={props.count}>
-          {props.title}
-        </SectionTitle>
-        {props.hint ? <p className="hy-meta">{props.hint}</p> : null}
-      </div>
+    <FoldPanel name={name} id={props.id} title={props.title} count={props.count} hint={props.hint} forceOpen={props.searching} forgetFocus>
       {props.children}
-    </section>
+    </FoldPanel>
   )
 }
 
@@ -637,7 +637,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
   return (
     <>
       {about.length > 0 ? (
-        <Panel id="mem-about" title={t("aboutYou")}>
+        <Panel id="mem-about" title={t("aboutYou")} count={about.length} searching={props.searching}>
           <ul className="hy-list">
             {about.map((n) => (
               <ItemRow key={n.id} item={{ kind: "note", note: n }} />
@@ -646,7 +646,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
         </Panel>
       ) : null}
       {remember.length > 0 ? (
-        <Panel id="mem-notes" title={t("thingsToRemember")}>
+        <Panel id="mem-notes" title={t("thingsToRemember")} count={remember.length} searching={props.searching}>
           <ul className="hy-list">
             {remember.map((n) => (
               <ItemRow key={n.id} item={{ kind: "note", note: n }} />
@@ -655,7 +655,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
         </Panel>
       ) : null}
       {people.length > 0 ? (
-        <Panel id="mem-people" title={t("peoplePanel")} count={people.length} hint={capped ? t("digestShown", { shown: data.digest.length, total: data.digest_total }) : t("peoplePanelHint")}>
+        <Panel id="mem-people" title={t("peoplePanel")} count={people.length} searching={props.searching} hint={capped ? t("digestShown", { shown: data.digest.length, total: data.digest_total }) : t("peoplePanelHint")}>
           <ul className="hy-list">
             {people.map((p) => (
               <ItemRow key={p.id} item={{ kind: "digest", line: p }} sub={<PersonAbout line={p} />} extra={<PersonKnows line={p} plans={linkedOf(p, "plan")} onOpen={openPlan} />} />
@@ -664,7 +664,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
         </Panel>
       ) : null}
       {plans.length > 0 ? (
-        <Panel id="mem-plans" title={t("plansPanel")} count={plans.length} hint={t("plansPanelHint")}>
+        <Panel id="mem-plans" title={t("plansPanel")} count={plans.length} hint={t("plansPanelHint")} searching={props.searching}>
           {recent.length > 0 ? (
             <>
               <p className="john-subhead px-4 pt-2">{t("plansRecent")}</p>
@@ -696,7 +696,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
         </Panel>
       ) : null}
       {noted.length > 0 ? (
-        <Panel id="mem-noted" title={t("otherNoted")} count={noted.length}>
+        <Panel id="mem-noted" title={t("otherNoted")} count={noted.length} searching={props.searching}>
           <ul className="hy-list">
             {noted.map((d) => (
               <ItemRow key={d.id} item={{ kind: "digest", line: d }} />
@@ -705,7 +705,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
         </Panel>
       ) : null}
       {facts.length > 0 ? (
-        <Panel id="mem-facts" title={t("factsJohnKeeps")}>
+        <Panel id="mem-facts" title={t("factsJohnKeeps")} count={facts.length} searching={props.searching}>
           <ul className="hy-list">
             {facts.map((f) => (
               <ItemRow key={f.id} item={{ kind: "fact", fact: f }} />
@@ -714,7 +714,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
         </Panel>
       ) : null}
       {skills.length > 0 ? (
-        <Panel id="mem-skills" title={t("skillsLearned")} hint={t("skillReadOnly")}>
+        <Panel id="mem-skills" title={t("skillsLearned")} count={skills.length} hint={t("skillReadOnly")} searching={props.searching}>
           <ul className="hy-list">
             {skills.map((s) => (
               <li key={s.name} className="hy-list__row items-center">
@@ -931,9 +931,8 @@ function MemoryBody({ data: all }: { data: Memory }) {
               { value: "timeline" as const, label: t("memViewTimeline"), icon: GanttChart },
             ]}
           />
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
-          <button type="button" className="hy-btn hy-btn--sm min-h-12 lg:min-h-8" onClick={tell}>
+          {/* On the search row, not a row of its own: one line of controls above the sections. */}
+          <button type="button" className="hy-btn min-h-12 md:min-h-9" onClick={tell}>
             <MessageCircle aria-hidden="true" />
             {t("tellJohn")}
           </button>

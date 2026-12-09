@@ -187,7 +187,7 @@ describe("the memory map", () => {
     setViewport(390)
     mockApi()
     renderApp("#/memory")
-    expect(await screen.findByRole("heading", { level: 2, name: "About you" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 2, name: /^About you/ })).toBeInTheDocument()
     expect(screen.queryByTestId("memory-map")).toBeNull()
   })
 
@@ -206,7 +206,7 @@ describe("the memory map", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Map" }))
     await screen.findByTestId("memory-map")
     act(() => setViewport(375))
-    expect(await screen.findByRole("heading", { level: 2, name: "About you" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 2, name: /^About you/ })).toBeInTheDocument()
     expect(screen.queryByTestId("memory-map")).toBeNull()
   })
 
@@ -306,7 +306,8 @@ describe("the shell", () => {
   test("the agents' runs and budget meters are under Advanced, not beside the daily screens", async () => {
     setViewport(1440)
     mockApi()
-    renderApp("#/today")
+    // Today has no inspector since DESKUX; Memory still has one.
+    renderApp("#/memory")
     await screen.findByTestId("inspector")
     expect(screen.queryByRole("tab", { name: "Activity" })).toBeNull()
     expect(screen.queryByRole("meter")).toBeNull()

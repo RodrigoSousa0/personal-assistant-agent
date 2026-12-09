@@ -6,6 +6,7 @@
  * Tailwind only, so its density and look are decided here and nowhere else.
  */
 import { ChevronRight, Search as SearchIcon, type LucideIcon } from "lucide-react"
+import { useFold } from "@/components/Fold"
 import StatusMark from "@/components/StatusMark"
 import { motion } from "motion/react"
 import { useId, useState, type CSSProperties, type ReactNode } from "react"
@@ -74,6 +75,51 @@ export function Section(props: { title: string; count?: number; action?: ReactNo
         {props.action}
       </div>
       {props.children}
+    </section>
+  )
+}
+
+/**
+ * A titled group whose label folds it (remembered across visits through `useFold`): the label is a
+ * button with `aria-expanded`, inside the heading. `forceOpen` keeps it open with a plain label.
+ */
+export function FoldSection(props: { name: string; title: string; count?: number; forceOpen?: boolean; children: ReactNode }) {
+  const id = useId()
+  const body = useId()
+  const [stored, toggle] = useFold(props.name)
+  const open = props.forceOpen === true || stored
+  const label = (
+    <>
+      {props.title}
+      {props.count ? <span className={`inline-grid h-5 min-w-5 place-items-center rounded-full bg-kit-muted px-1.5 text-[12px] font-semibold tabular-nums ${strong}`}>{props.count}</span> : null}
+    </>
+  )
+  return (
+    <section aria-labelledby={id} className="flex flex-col gap-2" data-open={open ? "true" : "false"}>
+      <h2 className={`flex min-h-6 items-center px-1 text-[14px] font-medium ${muted}`}>
+        {props.forceOpen ? (
+          <span id={id} className="flex items-center gap-1.5">
+            {label}
+          </span>
+        ) : (
+          <button
+            id={id}
+            type="button"
+            aria-expanded={open}
+            aria-controls={open ? body : undefined}
+            onClick={toggle}
+            className={`-mx-1 -my-2 flex min-h-11 items-center gap-1.5 rounded-kit-md px-1 ${focus}`}
+          >
+            <ChevronRight aria-hidden="true" className={`size-4 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
+            {label}
+          </button>
+        )}
+      </h2>
+      {open ? (
+        <div id={body} className="flex flex-col gap-2">
+          {props.children}
+        </div>
+      ) : null}
     </section>
   )
 }

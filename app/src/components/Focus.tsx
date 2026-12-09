@@ -39,12 +39,10 @@ const tones: Record<Told, string> = {
  * Yes/No and code step sit on this card; on a phone one "Answer" opens them in a full-height sheet.
  * An instant deadline is a clock time ("Answer by 13:01"), red only in its last five minutes, never
  * a ring. The beam turns only around an approval that is still open, and not under reduced motion.
- * `inline` draws it as the head of the "Needs you" panel instead of as a card of its own.
  */
 export function FocusCard(props: {
   focus: Focus | null
   waiting?: number
-  inline?: boolean
   /** On a phone: open this approval in its sheet. */
   onAnswer?: (actionId: string) => void
 }) {
@@ -80,7 +78,7 @@ export function FocusCard(props: {
   const beam = open && !reduced
   const frame = (label: { by: string } | { name: string }, children: ReactNode) => (
     <section
-      className={`${props.inline ? "border-b border-line p-4 md:p-5" : "hy-glass hy-glass--card p-4 md:p-5"}${beam ? " hy-beam" : ""} outline-none`}
+      className={`hy-glass hy-glass--card p-4 md:p-5${beam ? " hy-beam" : ""} outline-none`}
       style={beam ? ({ "--hy-tone": "var(--accent)" } as CSSProperties) : undefined}
       aria-labelledby={"by" in label ? label.by : undefined}
       aria-label={"name" in label ? label.name : undefined}

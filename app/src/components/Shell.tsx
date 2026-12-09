@@ -121,7 +121,8 @@ const phoneOrder: Place[] = ["today", "tasks", "chat", "memory", "more"]
 const phonePlaces = [...places].sort((a, b) => phoneOrder.indexOf(a.place) - phoneOrder.indexOf(b.place))
 
 // The places with a selection to show beside the list. The agents' activity lives under Advanced.
-const detailed = new Set<Place>(["today", "memory"])
+// Today has none: its day follows its decisions in one column (DESKUX).
+const detailed = new Set<Place>(["memory"])
 
 /** The right pane (1280px and wider): the place's selected item, nothing else. */
 function Inspector({ onTarget }: { onTarget: (node: HTMLElement | null) => void }) {

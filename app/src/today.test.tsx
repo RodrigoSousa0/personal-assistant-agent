@@ -164,10 +164,12 @@ describe("Needs you", () => {
     const card = await screen.findByTestId("focus-card")
     const section = needs()
     expect(within(section).getAllByText("Christmas trip to Lisbon")).toHaveLength(1)
-    // The approval heads "Needs you" as its focus card, said there once, not again as a row.
-    expect(section).toContainElement(card)
+    // The approval is the focus card, first and above "Needs you" (DESKUX, as on a phone), said
+    // there once and not again as a row.
+    expect(section).not.toContainElement(card)
+    expect(card.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(card).getByText("Approve moving 'Team sync' to 15:00")).toBeInTheDocument()
-    expect(within(section).getAllByText("Approve moving 'Team sync' to 15:00")).toHaveLength(1)
+    expect(within(section).queryByText("Approve moving 'Team sync' to 15:00")).toBeNull()
     expect(within(section).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       expect.stringContaining("Christmas trip"),
       expect.stringContaining("Gmail needs fixing"),
@@ -195,7 +197,7 @@ describe("Needs you", () => {
     expect(within(card).getByText("Approve the later one")).toBeInTheDocument()
     expect(card).toHaveFocus()
     // The first approval took its place as a row: each is still said once.
-    expect(within(needs()).getAllByText("Approve the later one")).toHaveLength(1)
+    expect(within(needs()).queryByText("Approve the later one")).toBeNull()
     expect(within(needs()).getByTestId("need-approval")).toHaveTextContent("Approve moving 'Team sync' to 15:00")
   })
 
@@ -258,10 +260,10 @@ describe("Needs you", () => {
     mockApi({ "/inbox": ok(none), "/tasks": ok(noProposals(tasks.tasks)), "/today": ok(sectionsOf({})), "/sources": ok(healthy) })
     renderApp("#/today")
     await screen.findByTestId("focus-card")
-    // Said once, in the focus card; the "Needs you" panel does not repeat the sentence.
+    // Said once, in the focus card; no empty "Needs you" panel repeats it under the card (DESKUX).
     expect(screen.getAllByText("Nothing needs you right now.")).toHaveLength(1)
-    expect(within(needs()).queryByText("Nothing needs you right now.")).toBeNull()
-    expect(within(needs()).getByText("Nothing to decide.")).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: /^Needs you/ })).toBeNull()
+    expect(screen.queryByText("Nothing to decide.")).toBeNull()
   })
 
   test("names the blind spot in Needs you, one line per source that needs fixing, with no source text", async () => {

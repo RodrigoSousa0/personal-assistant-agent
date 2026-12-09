@@ -1121,13 +1121,66 @@
   }
 
   /* The clip keeps the panel's edges, but an open menu (Snooze, a note's menu) must float past them. */
-  .john-panel:has([aria-expanded="true"]),
-  [data-layout="phone"] .john-panel:has([aria-expanded="true"]) {
+  .john-panel:has([aria-expanded="true"]:not(.jc-fold)),
+  [data-layout="phone"] .john-panel:has([aria-expanded="true"]:not(.jc-fold)) {
     overflow: visible;
   }
 
-  .john-panel > .hy-list > .hy-list__row:first-child {
+  .john-panel > .hy-list > .hy-list__row:first-child,
+  .john-panel > .jc-fold__body > .hy-list > .hy-list__row:first-child {
     border-top: 1px solid var(--line);
+  }
+
+  /* A section heading that folds its panel: the whole label is the button, the chevron turns. */
+  .jc-fold {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 32px;
+    margin: -4px -8px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  span.jc-fold {
+    cursor: default;
+  }
+
+  button.jc-fold:hover {
+    background: var(--jc-hover, rgb(127 127 127 / 0.08));
+  }
+
+  button.jc-fold:focus-visible {
+    outline: 2px solid var(--focus, currentColor);
+    outline-offset: 2px;
+  }
+
+  .jc-fold > svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    color: var(--ink-muted);
+  }
+
+  .jc-fold__chevron {
+    transition: transform 150ms ease;
+  }
+
+  .jc-fold__chevron[data-open="true"] {
+    transform: rotate(90deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .jc-fold__chevron {
+      transition: none;
+    }
   }
 
   .jc-panel-head {

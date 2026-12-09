@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react"
 import type { Task, TodayItem } from "@/api/types"
 import { OpenApproval } from "@/components/ApprovalCard"
 import { FocusCard } from "@/components/Focus"
+import { FoldPanel } from "@/components/Fold"
 import { dayMarks, Timeline } from "@/components/Timeline"
 import { PhoneToday } from "@/phone/Today"
 import { TaskActions } from "@/components/TaskActions"
@@ -11,7 +12,6 @@ import { AnswerBy, DataView, FollowThrough, PartialNote, SectionTitle, Text } fr
 import { useI18n } from "@/i18n"
 import { useApp } from "@/lib/app-context"
 import { dueDistance, formatDue } from "@/lib/format"
-import { InspectorSlot, useHasInspector } from "@/lib/inspector"
 import { useLayout } from "@/lib/layout"
 import { rowPhases } from "@/lib/phases"
 import { hrefFor } from "@/lib/route"
@@ -36,14 +36,17 @@ function Panel(props: { id: string; title: string; icon: LucideIcon; count?: num
   )
 }
 
-/** A panel with at most four rows; the rest are one tap away. Open or closed lives in memory only. */
-function Section(props: { id: string; title: string; icon: LucideIcon; count: number; children: ReactNode[]; all?: boolean; more?: number }) {
+/**
+ * A section that folds from its heading (remembered across visits), showing at most four rows with
+ * the rest one tap away (that one lives in memory only).
+ */
+function Section(props: { name: string; id: string; title: string; icon: LucideIcon; count: number; children: ReactNode[]; all?: boolean; more?: number }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const limit = props.all || open ? props.children.length : SHOWN
   const hidden = props.children.length - limit
   return (
-    <Panel id={props.id} title={props.title} icon={props.icon} count={props.count}>
+    <FoldPanel name={props.name} id={props.id} title={props.title} icon={props.icon} count={props.count}>
       <ul className="hy-list">{props.children.slice(0, limit)}</ul>
       {props.more ? <p className="hy-meta border-t border-line px-4 py-3">{t("moreNotShown", { n: props.more })}</p> : null}
       {!props.all && props.children.length > SHOWN ? (
@@ -53,7 +56,7 @@ function Section(props: { id: string; title: string; icon: LucideIcon; count: nu
           </button>
         </div>
       ) : null}
-    </Panel>
+    </FoldPanel>
   )
 }
 
@@ -184,21 +187,20 @@ function TaskRow(props: { item: TodayItem; task: Task | null; stripe: "overdue" 
 }
 
 /**
- * Today. On a phone it is one column. On a desktop the same panels are sorted by who acts (Hyaline
- * Assistant rule 2): what needs the owner on the left ("Needs you" with its decision first, overdue
- * and due today), and the day John watches on the right (the timeline and what went quiet). Two
- * columns from 1280px; one below.
+ * Today. A phone renders its own kit (src/phone). A desktop follows the phone's order in one calm
+ * column (DESKUX, the owner found the two-column console confusing): the focus card first, then
+ * "Needs you", then Overdue and Due today as sections that fold from their headings, then the day
+ * John watches (the timeline and what went quiet). No right rail on this screen.
  *
- * One place, one way to decide: the focus card holds the one open decision with its Yes/No, and it
- * heads "Needs you" when it is one of the needs, so the headline's count is the panel's count. Every
- * other need is a one-line row that opens its decision in that same card.
+ * One place, one way to decide: the focus card holds the one open decision with its Yes/No. "Needs
+ * you" counts every need, the one in the focus card included, so the headline's count is its count;
+ * every other need is a one-line row that opens its decision in that same card.
  */
 export function TodayScreen() {
   const { t, zone } = useI18n()
   const { today, tasks, inbox, sources, confirmations, lan } = useApp()
   const { features } = useFeatures()
   const layout = useLayout()
-  const inspector = useHasInspector()
   const [picked, setPicked] = useState<string | null>(null)
   const [sheet, setSheet] = useState<string | null>(null)
   // Bumped on every row press, so pressing the same row again still moves focus to the card.
@@ -213,7 +215,6 @@ export function TodayScreen() {
   const held = auto === null || auto.kind === "overdue" || auto.kind === "due_today" ? needs.find((n) => n.kind === "held") : undefined
   const focus = (chosen ? needFocus(chosen) : null) ?? (held ? needFocus(held) : null) ?? auto
   const key = focusKey(focus)
-  const headed = key !== null && needs.some((n) => n.key === key)
   const rows = needs.filter((n) => n.key !== key)
   const phone = layout === "phone"
   // The approval sheet is a phone surface: a window widened past phone drops it (the focus card decides there).
@@ -250,13 +251,15 @@ export function TodayScreen() {
           const first = tasks.data?.tasks.find((x) => x.state !== "proposed")
 
           const partial = tasks.status === "error" || inbox.status === "error" ? <PartialNote /> : null
-          const focusCard = headed ? null : <FocusCard focus={focus} waiting={needs.length} onAnswer={setSheet} />
+          const focusCard = <FocusCard focus={focus} waiting={needs.length} onAnswer={setSheet} />
           // One list of the day: the timeline lists calendar starts, dues and expiries in words.
           const glance = <Timeline date={data.date} zone={zone} marks={dayMarks(data, tasks.data?.tasks ?? [], inbox.data, now)} />
-          const needsPanel = (
+          // With nothing waiting the focus card already says so: no empty "Needs you" under it. When the
+          // focus card holds the only need, the panel keeps the count and says nothing else waits.
+          const needsPanel =
+            needs.length > 0 || lan ? (
             <Panel id="needs-title" title={t("needsYou")} icon={TriangleAlert} count={needs.length > 0 ? needs.length : undefined}>
-              {headed ? <FocusCard focus={focus} waiting={needs.length} inline onAnswer={setSheet} /> : null}
-              {needs.length === 0 ? <p className="hy-secondary px-4 pb-4 text-ink-muted">{t("needsNothing")}</p> : null}
+              {rows.length === 0 && needs.length > 0 ? <p className="hy-secondary px-4 pb-4 text-ink-muted">{t("nothingElse")}</p> : null}
               {rows.length > 0 ? (
                 <ul className="hy-list">
                   {rows.map((need) => (
@@ -269,16 +272,17 @@ export function TodayScreen() {
                 <div className="px-4 py-3">
                   <Waiting feature="lan" />
                 </div>
-              ) : features.commands !== "on" && needs.some((n) => n.kind === "proposal") ? (
+              ) : features.commands !== "on" && rows.some((n) => n.kind === "proposal") ? (
+                // A proposal in the focus card says this there; the panel says it only for its own rows.
                 <div className="px-4 py-3">
                   <Waiting feature="commands" handle={tasks.data?.tasks.find((x) => x.state === "proposed")?.handle} />
                 </div>
               ) : null}
             </Panel>
-          )
+            ) : null
           const overduePanel =
             overdueRows.length > 0 ? (
-              <Section id="overdue-title" title={t("overdue")} icon={TriangleAlert} count={overdueRows.length} more={cut("overdue")}>
+              <Section name="today.overdue" id="overdue-title" title={t("overdue")} icon={TriangleAlert} count={overdueRows.length} more={cut("overdue")}>
                 {overdueRows.map((item, i) => (
                   <TaskRow key={item.task_id ?? `o-${i}`} item={item} task={taskFor(tasks.data, item)} stripe="overdue" />
                 ))}
@@ -286,7 +290,7 @@ export function TodayScreen() {
             ) : null
           const duePanel =
             dueRows.length > 0 ? (
-              <Section id="due-title" title={t("dueToday")} icon={Clock} count={dueRows.length} more={cut("due_today")}>
+              <Section name="today.due" id="due-title" title={t("dueToday")} icon={Clock} count={dueRows.length} more={cut("due_today")}>
                 {dueRows.map((item, i) => (
                   <TaskRow key={item.task_id ?? `d-${i}`} item={item} task={taskFor(tasks.data, item)} stripe="due" />
                 ))}
@@ -298,7 +302,7 @@ export function TodayScreen() {
             ) : null
           const stalePanel =
             stale.length > 0 ? (
-              <Section id="stale-title" title={t("stale")} icon={Eye} count={stale.length} more={cut("stale")}>
+              <Section name="today.stale" id="stale-title" title={t("stale")} icon={Eye} count={stale.length} more={cut("stale")}>
                 {stale.map((item, i) => (
                   <Row key={item.task_id ?? `s-${i}`} href={item.task_id ? hrefFor("tasks", item.task_id) : null}>
                     <Text value={item.text} />
@@ -306,36 +310,20 @@ export function TodayScreen() {
                 ))}
               </Section>
             ) : null
-          const day = (
-            <>
-              {glance}
-              {stalePanel}
-            </>
-          )
-
           if (!phone) {
             return (
-              <>
+              <div className="hy-stack min-w-0 gap-3" data-testid="today-desk">
                 {partial}
-                <div className="hy-stack min-w-0 gap-3">
-                  {focusCard}
-                  {needsPanel}
-                  {overduePanel}
-                  {duePanel}
-                  {commandsLine}
+                {focusCard}
+                {needsPanel}
+                {overduePanel}
+                {duePanel}
+                {commandsLine}
+                <div className="hy-stack min-w-0 gap-3" data-testid="today-rail">
+                  {glance}
+                  {stalePanel}
                 </div>
-                {inspector ? (
-                  <InspectorSlot>
-                    <div className="hy-stack gap-3 p-4" data-testid="today-rail">
-                      {day}
-                    </div>
-                  </InspectorSlot>
-                ) : (
-                  <div className={`grid items-start gap-3${stale.length > 0 ? " lg:grid-cols-2" : ""}`} data-testid="today-rail">
-                    {day}
-                  </div>
-                )}
-              </>
+              </div>
             )
           }
           // A phone renders its own from-scratch kit (src/phone); the logic above is shared.

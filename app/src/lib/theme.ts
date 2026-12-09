@@ -89,3 +89,28 @@ export function clearPreferences(): void {
     }
   }
 }
+
+// Which sections the owner folded, by a fixed section word such as "today.overdue": a layout
+// preference like the collapsed sidebar, never John's data. One key holds them all, so the storage
+// allowlist grows by one word.
+const FOLDS_KEY = "john.folds"
+const WORD = /^[a-z][a-z.-]{0,39}$/
+
+export function readFolds(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(FOLDS_KEY)
+    const list: unknown = raw ? JSON.parse(raw) : []
+    return new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === "string" && WORD.test(x)) : [])
+  } catch {
+    return new Set()
+  }
+}
+
+export function writeFolds(closed: Set<string>): void {
+  try {
+    if (closed.size === 0) window.localStorage.removeItem(FOLDS_KEY)
+    else window.localStorage.setItem(FOLDS_KEY, JSON.stringify([...closed].sort()))
+  } catch {
+    // Private windows and blocked storage: the fold lasts for this visit only.
+  }
+}
