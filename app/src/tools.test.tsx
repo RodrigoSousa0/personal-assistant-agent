@@ -331,6 +331,17 @@ describe("the Sources controls", () => {
     expect(text(calls)).toEqual(["/sources test gmail", "/sources test calendar"])
   })
 
+  test("Test is offered only for the sources the server can test", async () => {
+    // `/sources test` knows gmail, calendar and whatsapp; Telegram and watched sites are refused.
+    const row = (name: string) => ({ name, state: "ok", last_sync_at: null, next_due_at: null, problem: null, fix: null })
+    mockApi({ ...ON, "/sources": ok({ schema: 1, sources: ["Gmail", "Calendar", "WhatsApp", "Telegram", "Leho", "Course portal"].map(row) }) })
+    const controls = await sources()
+    const names = within(controls)
+      .getAllByRole("button", { name: /^Check that / })
+      .map((b) => b.textContent)
+    expect(names).toEqual(["Check that Gmail works", "Check that Calendar works", "Check that WhatsApp works"])
+  })
+
   test("Pause asks the router for its choices, then sends the chosen connection's own line", async () => {
     const reply = "Send /pause <connection id> to stop.\n\n/pause conn_gmail01 · Gmail\n/pause conn_cal01 · Google Calendar"
     const { calls } = api({

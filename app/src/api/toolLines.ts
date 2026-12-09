@@ -13,6 +13,8 @@ function bad(): never {
   throw new ApiError(0, "invalid_input", "")
 }
 
+const TESTABLE_SOURCES: ReadonlySet<string> = new Set(["gmail", "mail", "calendar", "google_calendar", "whatsapp"])
+
 function name(value: string): string {
   const word = value.trim()
   return NAME.test(word) ? word : bad()
@@ -75,7 +77,12 @@ export const toolLine = {
   mcpOff: (server: string): string => `/mcp off ${name(server)}`,
 
   /** The source key the router names: `gmail`, `google_calendar`, `whatsapp`. */
-  sourceTest: (source: string): string => `/sources test ${name(source.trim().toLowerCase().replace(/\s+/g, "_"))}`,
+  sourceTest: (source: string): string => {
+    const key = source.trim().toLowerCase().replace(/\s+/g, "_")
+    // The server's `/sources test` reads only these accounts; Telegram and watched sites are
+    // refused there (sites are checked with "Check now" under Setup > Sites).
+    return TESTABLE_SOURCES.has(key) ? `/sources test ${name(key)}` : bad()
+  },
   /** Bare, the router answers with the connections it could act on, one `/pause <id> · <name>` line each. */
   pauseChoices: (): string => "/pause",
   resumeChoices: (): string => "/resume",
