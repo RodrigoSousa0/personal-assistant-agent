@@ -217,13 +217,28 @@ messages, the new-task notice (with its buttons) and then the prepared notice wi
    reading" on Gmail in More > Sources now works and keeps the options. **Do not ask John for a
    second trip in chat during the flagship:** the owner has one destination slot, so a second
    trip corrects the fact the first trip's options were built from and migration 048 retires
-   them (correct for a corrected fact, but it empties the screen you are presenting).
-8. **Leho:** if Setup > Sites says "The page changed", do not show it live. Save the Leho start
+   them (correct for a corrected fact, but it empties the screen you are presenting). Do not
+   rename, re-date or add steps to the flagship task live either: the options belong to the
+   task's revision, so a change empties the flight screen until John prepares again.
+8. **Keep the message text for the demo day (your choice, undo after).** `john run` drops a
+   message's raw text 7 days after it was stored (WhatsApp; Gmail 90), and a dropped text also
+   removes what was prepared from the owner's messages, the flight options included (an erasure
+   by design, migrations 043/045/047). If any chat had a message about 7 days before the demo,
+   that drop can land mid-flagship. For the day, set `PA_CHAT_BODY_DAYS=3650` and
+   `PA_MAIL_BODY_DAYS=3650` in `.env`, run `john status`, restart `john run`; put them back
+   afterwards. Do all tidying (Not needed, `exclude-sender`, `/forget`, excluding a chat) **before**
+   the flagship message, never after the options are on screen: removing stored mail or chat text
+   is an erasure too.
+9. **No old hidden `john run`.** Before `git pull`, check `john status` says John is not running;
+   a run the desktop app started stays hidden and holds the lock (end that `python` process in
+   Task Manager). The app's Status page does not check Ollama; show `john status` in the terminal
+   for the model.
+10. **Leho:** if Setup > Sites says "The page changed", do not show it live. Save the Leho start
    page (Ctrl+S, "Webpage, complete") after the demo, so the reader can be written from it (S11).
-9. **Warm the model:** `john doctor --load` just before, or `OLLAMA_KEEP_ALIVE=-1`. On Claude,
+11. **Warm the model:** `john doctor --load` just before, or `OLLAMA_KEEP_ALIVE=-1`. On Claude,
    check the credit and the stored key first.
-10. **Mind the question cap** (20 an hour, `PA_ASK_RATE_PER_HOUR`); rehearsal turns count.
-11. **Fallback:** keep `http://localhost:5173/?fixtures=all` (or the `npm run build:demo` file)
+12. **Mind the question cap** (20 an hour, `PA_ASK_RATE_PER_HOUR`); rehearsal turns count.
+13. **Fallback:** keep `http://localhost:5173/?fixtures=all` (or the `npm run build:demo` file)
     open in a tab; the Christmas task there shows the same flight screen.
 
 ## Summary
