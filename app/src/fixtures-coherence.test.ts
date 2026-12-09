@@ -75,3 +75,12 @@ describe("overdue", () => {
     expect(overdue).toContain("Hand in the project report")
   })
 })
+
+describe("setup", () => {
+  test("a linked source is Done in Setup", () => {
+    const sources = get<Sources>("/sources").sources.map((s) => s.name)
+    expect(sources).toEqual(expect.arrayContaining(["WhatsApp", "Telegram"]))
+    const { sections } = get<{ sections: { name: string; state: string }[] }>("/setup/onboarding")
+    for (const name of ["whatsapp", "telegram"]) expect(sections.find((s) => s.name === name)?.state).toBe("done")
+  })
+})

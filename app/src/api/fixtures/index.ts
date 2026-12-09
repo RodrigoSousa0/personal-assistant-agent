@@ -651,7 +651,7 @@ function liveRoute(method: string, path: string, body: unknown): Routed | null {
 export function fixtureRoute(method: string, path: string, payload?: unknown): Routed {
   if (path === "/session") return { status: 204, body: null }
   // APP-7: the setup routes answer in both modes, so their screens work against the plain fixtures.
-  const setup = setupRoute(method, path, payload)
+  const setup = setupRoute(method, path, payload, liveMode())
   if (setup) return setup
   if (liveMode()) {
     const routed = liveRoute(method, path, payload)

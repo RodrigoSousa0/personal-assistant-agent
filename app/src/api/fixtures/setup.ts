@@ -177,7 +177,8 @@ const MEMORY = `# What John remembers (sample)
 const SECRET_NAME = /^(telegram_token|claude_key|tavily_key|mcp:[A-Za-z0-9_-]{1,64}:[A-Z_][A-Z0-9_]{0,63})$/
 
 /** The setup routes and the held setup items' answers; `null` for any other route. */
-export function setupRoute(method: string, path: string, body: unknown): Routed | null {
+/** `linked`: the demo bundle's sources already include WhatsApp and Telegram, so Setup says Done. */
+export function setupRoute(method: string, path: string, body: unknown, linked = false): Routed | null {
   const clean = path.split("?")[0] ?? path
   const input = (body ?? {}) as Record<string, unknown>
   const answered = /^\/confirmations\/([^/]+)$/.exec(clean)
@@ -200,10 +201,10 @@ export function setupRoute(method: string, path: string, body: unknown): Routed 
       return ok({
         sections: [
           { name: "settings", title: "Settings file", state: "done", next: null },
-          { name: "telegram", title: "Telegram", state: state.paired ? "done" : "todo", next: state.paired ? null : "Approve your Telegram account" },
+          { name: "telegram", title: "Telegram", state: state.paired || linked ? "done" : "todo", next: state.paired || linked ? null : "Approve your Telegram account" },
           { name: "model", title: "Local model", state: "done", next: null },
           { name: "google", title: "Gmail and Google Calendar", state: "todo", next: "Connect Gmail and Google Calendar" },
-          { name: "whatsapp", title: "WhatsApp", state: "todo", next: "Link WhatsApp with the code on screen" },
+          { name: "whatsapp", title: "WhatsApp", state: linked ? "done" : "todo", next: linked ? null : "Link WhatsApp with the code on screen" },
           { name: "travel", title: "Home airport and flight search", state: state.settings.home_airport ? "done" : "todo", next: null },
           { name: "autostart", title: "Start John AI when you sign in", state: state.service.installed ? "done" : "blocked", next: state.service.installed ? null : "Install the Windows service" },
         ],
