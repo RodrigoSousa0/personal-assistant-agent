@@ -129,7 +129,7 @@ from pa.channel.commands import (
     local_time,
 )
 from pa.channel.inbound import DEFAULT_ASK_PER_HOUR, LoopResult, OwnerChannelLoop
-from pa.channel.new_task_notices import NEW_TASK_TEMPLATE
+from pa.channel.new_task_notices import GROUP_TEMPLATE, NEW_TASK_TEMPLATE
 from pa.channel.notifications import FOLLOW_UP_TEMPLATE
 from pa.channel.owner_router import (
     DurableSeenMessages,
@@ -290,7 +290,9 @@ TYPING_MAX_REJECTIONS = 3  # consecutive 4xx answers (token, block, chat) before
 MAX_KEPT_RESULTS = 100
 REPLY_TEMPLATE = "owner_reply"  # the loop's template; only these replies are minimised
 # The templates `execute` cuts down in minimal mode (`/memory` asks, D11.12).
-_MINIMISED = frozenset({REPLY_TEMPLATE, PREPARED_TEMPLATE, NEW_TASK_TEMPLATE, FOLLOW_UP_TEMPLATE})
+_MINIMISED = frozenset(
+    {REPLY_TEMPLATE, PREPARED_TEMPLATE, NEW_TASK_TEMPLATE, FOLLOW_UP_TEMPLATE, GROUP_TEMPLATE}
+)
 
 _SEND_NOT_STARTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _LOG = logging.getLogger(__name__)
@@ -533,6 +535,26 @@ def _format_entities(
         return decode_format(fitted, _utf16_units(outgoing))
     except ValueError:
         return None
+
+
+def _task_code_line(text: str, format_text: object) -> str:
+    """The code-only line of a new-task notice. Since TGUX the title leads and the second line is
+    code only; a notice stored before (resumed as stored) has the code line first and the title,
+    the only bold span after it, second. The bold spans tell the two apart, never the words: the
+    second line is sent only when the format proves no bold span starts on it, otherwise (and
+    without a usable format) the first, as before."""
+    lines = text.split("\n")
+    if len(lines) < 2 or not isinstance(format_text, str):
+        return lines[0]
+    try:
+        entities = decode_format(format_text, _utf16_units(text))
+    except ValueError:
+        return lines[0]
+    start = _utf16_units(lines[0]) + 1
+    end = start + _utf16_units(lines[1])
+    offsets = [e.get("offset") for e in entities if e.get("type") == "bold"]
+    bold_on_second = any(isinstance(o, int) and start <= o < end for o in offsets)
+    return lines[0] if bold_on_second else lines[1]
 
 
 def keyboard(buttons: Sequence[NoticeButton]) -> dict[str, object]:
@@ -1950,9 +1972,13 @@ class TelegramOwnerChannel:
             NEW_TASK_TEMPLATE,
             FOLLOW_UP_TEMPLATE,
         }:
-            # The first line of a new-task notice (also the briefing's follow-up, which reuses
-            # it) is the code-only sentence (kind, due day); the rest is the task title, which
-            # comes from the source's words, and is dropped.
+            # The second line of a new-task notice (also the briefing's follow-up, which reuses
+            # it) is the code-only sentence (headline, due day); the first is the task title,
+            # which comes from the source's words, and the source and phone lines are dropped.
+            # Cut out of the middle, the line is sent plain (its date span does not survive).
+            outgoing = _task_code_line(text, payload.arguments.get("format"))
+        elif self._minimal and payload.arguments.get("template") == GROUP_TEMPLATE:
+            # The count on the first line is code only; the listed titles are dropped.
             outgoing = text.split("\n", 1)[0]
         outgoing = fit_message(outgoing)
         if not outgoing.strip():

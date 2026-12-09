@@ -759,20 +759,21 @@ def test_a_stranger_cannot_accept_an_invitation(rig: TapRig) -> None:
 # --- the task title on a new-task notice -----------------------------------------------------
 
 
-def test_a_new_task_notice_shows_the_title_on_a_second_line(rig: TapRig) -> None:
+def test_a_new_task_notice_leads_with_the_title_then_what_it_is(rig: TapRig) -> None:
     deliver_new_task_notices(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock)
 
-    first, second = rig.fake.sent[0]["text"].split("\n")
-    assert first == "\u2708\ufe0f New task \u00b7 date unclear"
-    assert second == "Travel home for Christmas"  # no handle or ID line (9 Nov)
+    first, second, *rest = rig.fake.sent[0]["text"].split("\n")
+    assert first == "\u2708\ufe0f Travel home for Christmas"  # no handle or ID line (9 Nov)
+    assert second == "New task \u00b7 date unclear"
+    assert all("obl_" not in line for line in rest)
 
 
-def test_minimal_reply_mode_sends_the_first_line_only(tmp_path: Path) -> None:
+def test_minimal_reply_mode_sends_the_code_only_line_only(tmp_path: Path) -> None:
     built = build_tap_rig(tmp_path, minimal=True)
     try:
         deliver_new_task_notices(built.w.ctx, built.w.store, built.adapter, built.w.clock)
         (text,) = [m["text"] for m in built.fake.sent]
-        assert text == "\u2708\ufe0f New task \u00b7 date unclear"  # no title, no handle
+        assert text == "New task \u00b7 date unclear"  # no title, no handle, no source
         assert "Travel home" not in text and "obl_" not in text
         assert "reply_markup" in built.fake.sent[0]  # the buttons stay
     finally:
@@ -867,7 +868,7 @@ def test_a_refusal_phrase_on_the_tap_path_keeps_its_category_in_the_activity_log
 
 
 @pytest.mark.anyio
-async def test_a_briefing_follow_up_in_minimal_mode_sends_the_first_line_only(
+async def test_a_briefing_follow_up_in_minimal_mode_sends_the_code_only_line_only(
     tmp_path: Path,
 ) -> None:
     """The briefing reuses the new-task renderer; its follow-up notice (a different template
@@ -894,7 +895,7 @@ async def test_a_briefing_follow_up_in_minimal_mode_sends_the_first_line_only(
         assert (report.outcome, report.follow_ups) == (BriefingOutcome.SENT, 1)
         follow_up = built.fake.sent[-1]
         # The briefing text itself is the code list; the follow-up is the one with buttons.
-        assert follow_up["text"] == "\U0001f465 Suggested task · due 2026-10-30"
+        assert follow_up["text"] == "Suggested task · due 2026-10-30"
         assert "Dana" not in follow_up["text"] and "obl_" not in follow_up["text"]
         assert "reply_markup" in follow_up  # the buttons stay
     finally:

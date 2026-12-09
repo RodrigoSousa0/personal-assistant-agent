@@ -801,13 +801,21 @@ async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it
         obligation_id, state, title = str(row[0]), row[1], str(row[2])
         assert state == ObligationState.PROPOSED.value  # an invitation is not assumed
 
-        # One notice. Its first line is code only: the kind and the due state (no ID or
-        # handle line, 9 Nov). With full replies a second line shows the cleaned task title
-        # (D4.17a); the minimal-replies setting sends the first line alone, and in neither mode
-        # does any other word of the source appear.
-        notices = [t for t in world.replies() if "Suggested task" in t.split("\n")[0]]
-        first = "\u23f3 Suggested task \u00b7 date unclear"
-        assert notices == [first if minimal else f"{first}\n{title}"]
+        # One notice. It leads with the kind and the cleaned task title (D4.17a), then a
+        # code-only line: the headline and the due state (no ID or handle line, 9 Nov), then
+        # where it came from. The minimal-replies setting sends the code-only line alone, and
+        # in neither mode does any other word of the source appear.
+        notices = [
+            t
+            for t in world.replies()
+            if any(x.startswith("Suggested task") for x in t.split("\n")[:2])
+        ]
+        code_line = "Suggested task \u00b7 date unclear"
+        (notice,) = notices
+        if minimal:
+            assert notice == code_line
+        else:
+            assert notice.startswith(f"\u23f3 {title}\n{code_line}")
         assert obligation_id not in notices[0] and task_handle(obligation_id) not in notices[0]
         if minimal:
             assert title not in notices[0] and "dinner" not in notices[0].lower()
@@ -816,7 +824,16 @@ async def test_an_invitation_becomes_one_minimal_notice_and_the_owner_accepts_it
 
         # An hour of further ticks: still the one notice.
         await vt.run_for(timedelta(hours=1))
-        assert len([t for t in world.replies() if "Suggested task" in t.split("\n")[0]]) == 1
+        assert (
+            len(
+                [
+                    t
+                    for t in world.replies()
+                    if any(x.startswith("Suggested task") for x in t.split("\n")[:2])
+                ]
+            )
+            == 1
+        )
 
         # /tasks lists it apart, not among the open tasks.
         world.say("/tasks")

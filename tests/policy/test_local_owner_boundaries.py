@@ -159,6 +159,7 @@ OTHER_KEYED = {
     "appserver/chat.py": 1,
     "appserver/views.py": 1,
     "browser/sites.py": 1,  # joined on the site's own connection (AD-42)
+    "channel/new_task_notices.py": 1,  # TGUX: an evidence event to its own provider name
     "db/erasure_reach.py": 1,
     "db/jobs.py": 2,
     "db/obligations.py": 1,

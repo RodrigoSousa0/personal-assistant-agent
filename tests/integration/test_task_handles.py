@@ -206,11 +206,11 @@ def test_minimal_mode_drops_the_titles_and_keeps_the_handles(w: World, s: Decisi
 
 def test_the_new_task_notice_has_no_handle_and_no_full_id(w: World) -> None:
     """9 Nov: the owner asked for no handle line (the buttons carry accept, dismiss and why).
-    Minimal mode sends the first line only (`test_telegram_buttons_fixes`)."""
+    Minimal mode sends the code-only second line (`test_telegram_buttons_fixes`)."""
     notice = render_new_task_notice(as_obligation(w, seed(w, LONG_A)))
 
     lines = notice.text.split("\n")
-    assert lines == ["\U0001f4cc Suggested task · due 2026-10-30", TITLE]
+    assert lines == [f"\U0001f4cc {TITLE}", "Suggested task · due 2026-10-30"]
     assert "#859af5" not in notice.text and "obl_" not in notice.text
 
 
@@ -221,7 +221,7 @@ def test_the_notice_headline_and_the_ambiguity_line_are_catalogued_in_en_and_pt(
 
     assert (
         render_new_task_notice(proposed, "pt")
-        .text.splitlines()[0]
+        .text.splitlines()[1]
         .endswith("Tarefa sugerida · para 2026-10-30")
     )
     active = proposed.model_copy(update={"state": ObligationState.ACTIVE})

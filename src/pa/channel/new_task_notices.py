@@ -25,6 +25,16 @@ get no notice of their own, and `/tasks` lists them. Obligations created after t
 announced normally once the cap frees up. An hour therefore holds at most N + 1 messages from
 this module. A channel that keeps refusing the line gets at most `MAX_ATTEMPTS` dispatch attempts
 of it per hour, however often the "+N" changes.
+
+Catch-up grouping (TGUX). After a restart or a long pause the first sync can turn a backlog into
+many obligations at once, and one notice each was a burst of messages on the owner's phone. When
+`GROUP_MIN` or more obligations wait in one pass and the cap has room, they get one summary
+message instead (`render_new_task_group`: a count, then each title and due day, `/tasks`), which
+counts as one message against the cap and covers every obligation it lists, exactly like the
+overflow line (an obligation created at or before a delivered summary is never announced again).
+The summary has no buttons and no approval: an approval request is its own template and path
+(`pa.ops.prepare`) and is never folded into it. One or two waiting obligations still get their own
+notice with buttons.
 """
 
 from __future__ import annotations
@@ -45,8 +55,8 @@ from pa.channel.notifications import (
     resume_stored_notice,
 )
 from pa.channel.owner_text import GLYPHS, Mark, Marker, Styled, StyledBuilder, label
-from pa.channel.phone_link import phone_task_link
-from pa.channel.previews import render_new_task_notice
+from pa.channel.phone_link import phone_task_link, phone_tasks_link
+from pa.channel.previews import MAX_GROUP_LINES, render_new_task_group, render_new_task_notice
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId
 from pa.core.models import (
@@ -62,10 +72,13 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
+from pa.memory.source_labels import source_name
 from pa.ops.config import Settings
 
 NEW_TASK_TEMPLATE = "new_task"
 OVERFLOW_TEMPLATE = "new_task_overflow"
+GROUP_TEMPLATE = "new_task_group"
+GROUP_MIN = 3  # this many waiting at once become one summary message
 LOOKBACK = timedelta(hours=24)
 MAX_PER_PASS = 10
 CAP_WINDOW = timedelta(hours=1)
@@ -82,20 +95,23 @@ _WHERE = (
     " AND json_extract(a.payload_json, '$.arguments.template') = ?"
     # Still to send: proposed but not dispatched, or provably not sent (bounded retries).
     " AND NOT (a.state IN (?, ?) AND a.attempts < ?))"
-    # Folded into an overflow line that went out after the obligation was created.
+    # Folded into an overflow line or a catch-up summary that went out after it was created.
     " AND NOT EXISTS (SELECT 1 FROM actions v WHERE v.owner_id = o.owner_id"
     " AND v.capability = 'notify_owner'"
-    " AND json_extract(v.payload_json, '$.arguments.template') = ?"
+    " AND json_extract(v.payload_json, '$.arguments.template') IN (?, ?)"
     " AND v.state IN (?, ?) AND v.created_at >= e.recorded_at)"
 )
 _FIND = "SELECT o.obligation_id" + _WHERE + " ORDER BY e.recorded_at, o.obligation_id LIMIT ?"
-# Messages of one template that went out (or may have) since a time. A notice still `ready` or
-# provably unsent has not reached the owner and does not use the cap.
+# Messages of two templates (the same one twice for one) that went out (or may have) since a
+# time. A notice still `ready` or provably unsent has not reached the owner and does not use the
+# cap.
 _SENT_SINCE = (
     "SELECT COUNT(*) FROM actions WHERE owner_id = ? AND capability = 'notify_owner'"
-    " AND json_extract(payload_json, '$.arguments.template') = ? AND state IN (?, ?, ?)"
+    " AND json_extract(payload_json, '$.arguments.template') IN (?, ?) AND state IN (?, ?, ?)"
     " AND created_at > ?"
 )
+# A catch-up summary uses the cap like a notice: the cap counts messages.
+_CAPPED = (NEW_TASK_TEMPLATE, GROUP_TEMPLATE)
 # Dispatch attempts of the overflow line since a time, whatever their outcome and whichever action
 # they belong to: a changing "+N" makes a new action each time, so the bound counts attempts, not
 # actions.
@@ -110,7 +126,8 @@ _OVERFLOW_ATTEMPTS = (
 @dataclass(frozen=True, slots=True)
 class NewTaskReport:
     """Counts only; never an ID or any text. `folded` is the number of obligations announced by
-    the one overflow line instead of a notice of their own."""
+    the one overflow line instead of a notice of their own; `grouped` the number announced by a
+    catch-up summary."""
 
     delivered: int = 0
     unknown: int = 0
@@ -118,6 +135,7 @@ class NewTaskReport:
     deferred: int = 0
     failed: int = 0
     folded: int = 0
+    grouped: int = 0
     skipped_recovery: bool = False
     # The owner channel asked not to be used now (a flood wait, a blocked chat): the pass sent
     # and proposed nothing, so no action and no attempt was touched.
@@ -152,18 +170,21 @@ def _scope(ctx: TrustedContext, now: datetime) -> tuple[object, ...]:
         ActionState.KNOWN_NOT_SENT.value,
         MAX_ATTEMPTS,
         OVERFLOW_TEMPLATE,
+        GROUP_TEMPLATE,
         ActionState.CONFIRMED.value,
         ActionState.UNKNOWN.value,
     )
 
 
-def _sent_in_window(store: Store, ctx: TrustedContext, template: str, now: datetime) -> int:
+def _sent_in_window(
+    store: Store, ctx: TrustedContext, templates: tuple[str, str], now: datetime
+) -> int:
     with store.db.reader() as conn:
         row = conn.execute(
             _SENT_SINCE,
             (
                 ctx.owner_id,
-                template,
+                *templates,
                 ActionState.CONFIRMED.value,
                 ActionState.UNKNOWN.value,
                 ActionState.DISPATCHING.value,
@@ -180,12 +201,27 @@ def _find(store: Store, ctx: TrustedContext, now: datetime, limit: int) -> list[
     return [row["obligation_id"] for row in rows]
 
 
-def _overflow_attempts(store: Store, ctx: TrustedContext, now: datetime) -> int:
+def _attempts(store: Store, ctx: TrustedContext, template: str, now: datetime) -> int:
+    """Dispatch attempts of one template's messages in the last hour, whatever the action."""
     with store.db.reader() as conn:
         row = conn.execute(
-            _OVERFLOW_ATTEMPTS, (ctx.owner_id, OVERFLOW_TEMPLATE, to_text(now - CAP_WINDOW))
+            _OVERFLOW_ATTEMPTS, (ctx.owner_id, template, to_text(now - CAP_WINDOW))
         ).fetchone()
     return int(row[0])
+
+
+def _source(store: Store, ctx: TrustedContext, event_id: str) -> str | None:
+    """The display name of the provider an obligation's first evidence came from ("WhatsApp"),
+    read from the connection's code-set provider, never from the event's text; None when the
+    event or its connection is gone."""
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT c.provider FROM source_events e JOIN connections c"
+            " ON c.owner_id = e.owner_id AND c.connection_id = e.connection_id"
+            " WHERE e.owner_id = ? AND e.event_id = ?",
+            (ctx.owner_id, event_id),
+        ).fetchone()
+    return None if row is None else source_name(row["provider"])
 
 
 _Send = Callable[[ActionPayload, str], DispatchResult | None]
@@ -199,12 +235,14 @@ def deliver_new_task_notices(
     *,
     per_hour: int | None = None,
     data_dir: Path | None = None,
+    group_min: int = GROUP_MIN,
 ) -> NewTaskReport:
     """Send the notice for every obligation created in the look-back that has none yet, within
     the hourly cap; fold what the cap holds back into one "+N more" line. One obligation's
     failure never stops the pass. Blocking: call it from a worker thread.
 
-    `per_hour` is the cap; None reads `PA_NEW_TASK_NOTICES_PER_HOUR` (default 10)."""
+    `per_hour` is the cap; None reads `PA_NEW_TASK_NOTICES_PER_HOUR` (default 10). `group_min`
+    waiting obligations or more go out as one catch-up summary."""
     if store.recovery.is_recovering():
         return NewTaskReport(skipped_recovery=True)  # nothing is sent during a recovery fence
     if send_hold(adapter) is not None:
@@ -213,8 +251,10 @@ def deliver_new_task_notices(
     if cap < 1:
         raise PaError(ErrorCategory.INVALID_INPUT, "the new-task notice cap must be positive")
     now = clock.now()
-    slots = max(0, cap - _sent_in_window(store, ctx, NEW_TASK_TEMPLATE, now))
-    found = _find(store, ctx, now, min(slots, MAX_PER_PASS)) if slots else []
+    slots = max(0, cap - _sent_in_window(store, ctx, _CAPPED, now))
+    # One read: the whole waiting set decides between a summary and single notices.
+    waiting = _find(store, ctx, now, -1) if slots else []
+    found = waiting[: min(slots, MAX_PER_PASS)]
     obligations = ObligationRepository(store.db)
     actions = ActionService(store)
     outbox = Outbox(store)
@@ -276,6 +316,19 @@ def deliver_new_task_notices(
                 counts["failed"] += 1
             return None
 
+    if len(waiting) >= group_min:
+        grouped = _send_group(store, ctx, adapter, now, waiting, send, data_dir)
+        if grouped is not None:
+            result, covered = grouped
+            tally(result)
+            return NewTaskReport(
+                delivered=counts["delivered"],
+                unknown=counts["unknown"],
+                known_not_sent=counts["known_not_sent"],
+                failed=counts["failed"],
+                grouped=covered,
+            )
+        return NewTaskReport(deferred=counts["deferred"] or 1, failed=counts["failed"])
     for obligation_id in found:
         obligation = obligations.get_obligation(ctx, obligation_id)
         if obligation is None:
@@ -289,7 +342,9 @@ def deliver_new_task_notices(
             else (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
         )
         notice = render_new_task_notice(
-            obligation, phone_link=phone_task_link(data_dir, obligation.obligation_id)
+            obligation,
+            phone_link=phone_task_link(data_dir, obligation.obligation_id),
+            source=_source(store, ctx, obligation.evidence[0].source_event_id),
         )
         payload = notify_owner_payload(
             ctx.owner_id,
@@ -339,16 +394,18 @@ def _fold_overflow(
     The waiting set is read at `now`, the same instant the line is stamped with, so exactly the
     obligations counted are the ones the line covers (`_WHERE` leaves out an obligation created
     at or before a delivered line)."""
-    if cap - _sent_in_window(store, ctx, NEW_TASK_TEMPLATE, now) > 0:
+    if cap - _sent_in_window(store, ctx, _CAPPED, now) > 0:
         return 0
     # One read gives both the count and the first ID, so a dismissal or erasure between two reads
     # can neither empty the list under the count nor make the line count what it does not cover.
     waiting_ids = _find(store, ctx, now, -1)
-    if not waiting_ids or _sent_in_window(store, ctx, OVERFLOW_TEMPLATE, now) > 0:
+    if not waiting_ids or (
+        _sent_in_window(store, ctx, (OVERFLOW_TEMPLATE, OVERFLOW_TEMPLATE), now) > 0
+    ):
         return 0
     # A refusing channel is not hammered: the changing "+N" is a new action each time, so the
     # bound is on attempts in the hour, like the per-notice bound.
-    if _overflow_attempts(store, ctx, now) >= MAX_ATTEMPTS:
+    if _attempts(store, ctx, OVERFLOW_TEMPLATE, now) >= MAX_ATTEMPTS:
         return 0
     waiting = len(waiting_ids)
     line = render_new_task_overflow(waiting)
@@ -365,3 +422,43 @@ def _fold_overflow(
         return 0
     # An unknown outcome is never sent again, so it covers the obligations like a confirmed one.
     return 0 if sent.outcome is DispatchOutcome.KNOWN_NOT_SENT else waiting
+
+
+def _send_group(
+    store: Store,
+    ctx: TrustedContext,
+    adapter: OwnerChannelAdapter,
+    now: datetime,
+    waiting_ids: list[str],
+    send: _Send,
+    data_dir: Path | None,
+) -> tuple[DispatchResult, int] | None:
+    """Send one catch-up summary for every waiting obligation; the dispatch result and how many
+    it covers (0 when it was provably not sent), or None when nothing was sent from here.
+
+    `waiting_ids` was read at `now`, the instant the summary is stamped with, so it covers exactly
+    the obligations it lists, as the overflow line does. A channel that keeps refusing it gets at
+    most `MAX_ATTEMPTS` dispatch attempts in the hour, however the waiting set changes."""
+    if _attempts(store, ctx, GROUP_TEMPLATE, now) >= MAX_ATTEMPTS:
+        return None
+    repository = ObligationRepository(store.db)
+    # Only the listed ones are read; the rest are counted.
+    shown = (repository.get_obligation(ctx, i) for i in waiting_ids[:MAX_GROUP_LINES])
+    listed = [o for o in shown if o is not None]
+    if not listed:
+        return None
+    summary = render_new_task_group(
+        listed, phone_link=phone_tasks_link(data_dir), total=len(waiting_ids)
+    )
+    payload = notify_owner_payload(
+        ctx.owner_id,
+        target=adapter.chat_id,
+        text=summary.text,
+        template=GROUP_TEMPLATE,
+        format=summary.format(),
+    )
+    sent = send(payload, f"new_task_group:{waiting_ids[0]}:{len(waiting_ids)}")
+    if sent is None:
+        return None
+    # An unknown outcome is never sent again, so it covers the obligations like a confirmed one.
+    return sent, 0 if sent.outcome is DispatchOutcome.KNOWN_NOT_SENT else len(waiting_ids)

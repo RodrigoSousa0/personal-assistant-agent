@@ -172,34 +172,93 @@ def notice_title(title: str) -> str:
 
 
 def render_new_task_notice(
-    obligation: Obligation, language: str | None = None, phone_link: str | None = None
+    obligation: Obligation,
+    language: str | None = None,
+    phone_link: str | None = None,
+    source: str | None = None,
 ) -> Styled:
     """The one message the owner gets when triage turns a message into an obligation.
 
-        ✈️ Suggested task · due 2026-12-20
-        Christmas in Lisbon
+        ✈️ Christmas in Lisbon
+        Suggested task · due 2026-12-20
+        From WhatsApp
 
-    The first line is code only (the kind glyph, the headline, the due day when it is resolved);
-    the second is the cleaned title. There is no ID or handle line: the owner asked for none
+    What it is first: the kind glyph and the cleaned title, then one code-only line (the headline
+    and the due day when it is resolved, which Telegram draws as the weekday and date), then where
+    it came from when the caller knows the source (`source` is a code-set provider name such as
+    "WhatsApp", never source text). There is no ID or handle line: the owner asked for none
     (9 Nov), and the buttons carry accept, dismiss and why (`/tasks` shows the handle for a typed
     command). The title comes from third-party text, so the notice is shown only in the owner's
-    own private chat, and the Telegram minimal-reply mode sends the first line only
-    (`TelegramOwnerChannel`)."""
+    own private chat, and the Telegram minimal-reply mode sends the second line only
+    (`TelegramOwnerChannel`). A title with nothing printable left gives the headline as the
+    first line, so the second line is code-only either way."""
     day = owner_due_date(obligation.due)
     headline = label(
         "suggested_task" if obligation.state is ObligationState.PROPOSED else "new_task", language
     )
-    builder = StyledBuilder().add(f"{kind_glyph(obligation.kind.value)} ")
-    builder.add(headline, Mark.STRONG).add(" \u00b7 ")
-    if day is None:
-        builder.add(label("date_unclear", language).lower())
-    else:
-        builder.add(f"{label('due', language)} ").date(day)
     title = one_line(obligation.title)
+    builder = StyledBuilder().add(f"{kind_glyph(obligation.kind.value)} ")
+    builder.add(title or headline, Mark.STRONG).add("\n")
     if title:
-        builder.add("\n").add(title, Mark.STRONG)
+        builder.add(f"{headline} \u00b7 ")
+        if day is None:
+            builder.add(label("date_unclear", language).lower())
+        else:
+            builder.add(f"{label('due', language)} ").date(day)
+    elif day is None:
+        builder.add(label("date_unclear", language))
+    else:
+        builder.add(f"{label('due_cap', language)} ").date(day)
+    if source:
+        builder.add(f"\n{label('from_source', language)} {source}")
     if phone_link:
         builder.add(f"\n{label('on_your_phone', language)}: {phone_link}")
+    return builder.build()
+
+
+MAX_GROUP_LINES = 5
+
+
+def render_new_task_group(
+    obligations: Sequence[Obligation],
+    language: str | None = None,
+    phone_link: str | None = None,
+    total: int | None = None,
+) -> Styled:
+    """One message for several new obligations that wait together (a catch-up after a restart),
+    instead of one notice each.
+
+        🆕 3 new things John AI noticed
+        ✈️ Christmas in Lisbon · 2026-12-20
+        👥 Synthetic dinner · date unclear
+        📌 Renew the parking permit · 2026-10-30
+
+        /tasks
+
+    The first line is code only (a count); each next line is the kind glyph, the cleaned title
+    and the due day, as in the single notice, so the Telegram minimal-reply mode sends the first
+    line only. At most `MAX_GROUP_LINES` are listed and the rest are counted ("+2 more"); `total`
+    is the count when the caller passes only the first obligations. It has
+    no buttons: a tap could not say which task it means, so `/tasks` and the phone link (when a
+    phone is paired) lead to the list."""
+    count = len(obligations) if total is None else max(total, len(obligations))
+    noun = label("noticed_task" if count == 1 else "noticed_tasks", language)
+    builder = StyledBuilder().add(f"{GLYPHS[Marker.NEW][0]} ")
+    builder.add(f"{count} {noun}", Mark.STRONG)
+    for obligation in obligations[:MAX_GROUP_LINES]:
+        title = one_line(obligation.title) or label("new_task", language)
+        builder.add(f"\n{kind_glyph(obligation.kind.value)} {title} \u00b7 ")
+        day = owner_due_date(obligation.due)
+        if day is None:
+            builder.add(label("date_unclear", language).lower())
+        else:
+            builder.date(day)
+    rest = count - MAX_GROUP_LINES
+    if rest > 0:
+        builder.add(f"\n+{rest} {label('more', language)}")
+    if phone_link:
+        builder.add(f"\n\n{label('on_your_phone', language)}: {phone_link}")
+    builder.add("\n\n").add("/tasks", Mark.CODE)
     return builder.build()
 
 
