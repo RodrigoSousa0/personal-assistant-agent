@@ -46,7 +46,7 @@ const forbidden = [
   "Prefers morning flights",
   "Pay the electricity bill",
   "Did you find flights to Lisbon?",
-  "I found three flights for the Christmas trip; the cheapest leaves 23 December at 18:40. Nothing has been booked yet: pick one on the task.",
+  "I found three flights for the Christmas trip; the cheapest leaves 22 December at 21:05. Nothing has been booked: the three options are on the task.",
   "Team sync",
   "docs.example.org",
   "vamos a Lisboa",
@@ -100,7 +100,7 @@ describe("storage", () => {
     await waitFor(() => expect(box).toBeEnabled())
     fireEvent.change(box, { target: { value: "Did you find flights to Lisbon?" } })
     fireEvent.click(screen.getByRole("button", { name: "Send" }))
-    await screen.findByText("I found three flights for the Christmas trip; the cheapest leaves 23 December at 18:40. Nothing has been booked yet: pick one on the task.", {}, { timeout: 4000 })
+    await screen.findByText("I found three flights for the Christmas trip; the cheapest leaves 22 December at 21:05. Nothing has been booked: the three options are on the task.", {}, { timeout: 4000 })
     window.location.hash = "#/today"
     const card = await openApproval()
     fireEvent.click(within(card).getByRole("button", { name: "Get a code" }))

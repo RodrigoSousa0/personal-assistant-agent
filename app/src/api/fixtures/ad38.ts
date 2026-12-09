@@ -73,7 +73,7 @@ export const turnAnswered: Turn = {
   category: null,
   reply: {
     at: "2026-11-24T07:14:09Z",
-    text: "I found three flights for the Christmas trip; the cheapest leaves 23 December at 18:40. Nothing has been booked yet: pick one on the task.",
+    text: "I found three flights for the Christmas trip; the cheapest leaves 22 December at 21:05. Nothing has been booked: the three options are on the task.",
     citations: [
       { kind: "task", label: "Christmas trip to Lisbon", task_id: "obl_trip01" },
       { kind: "note", label: "Prefers morning flights", task_id: null },

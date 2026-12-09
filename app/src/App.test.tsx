@@ -23,7 +23,7 @@ describe("Task detail", () => {
     // One story, oldest first, with the reminder in it.
     expect(within(screen.getByTestId("task-story")).getByText(/^Reminder on /)).toBeInTheDocument()
     // What John prepared is shown beside the next step that points at it (D17), and in the story.
-    expect(within(screen.getByTestId("next-prepared")).getByText(/1\. Brussels to Lisbon, 23 Dec 18:40/)).toBeInTheDocument()
+    expect(within(screen.getByTestId("next-prepared")).getByText(/1\. Brussels to Lisbon, 22 Dec 21:05/)).toBeInTheDocument()
     expect(within(screen.getByTestId("task-story")).getByText(/Three flights found, nothing booked/)).toBeInTheDocument()
     // Outcomes in words, and no retry control anywhere.
     expect(screen.getAllByText("Not sent").length).toBeGreaterThan(0)
