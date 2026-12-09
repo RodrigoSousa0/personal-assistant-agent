@@ -73,7 +73,7 @@ def add_sources_subcommands(commands: argparse._SubParsersAction[argparse.Argume
         description="Every WhatsApp chat is read, processed and its raw text dropped after "
         "PA_CHAT_BODY_DAYS days. `exclude` stops reading a chat; `include` reads it again.",
     )
-    sub = sources.add_subparsers(dest="sources_command")
+    sub = sources.add_subparsers(dest="sources_command", metavar="<action>")
     for verb, text in (
         (
             "exclude",
@@ -137,7 +137,7 @@ def add_sources_subcommands(commands: argparse._SubParsersAction[argparse.Argume
     )
     recheck.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR)")
     recheck.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
-    add = sub.add_parser("add-site", help="register a trusted web site (asks first)")
+    add = sub.add_parser("add-site")
     add.add_argument("url", help="the site's address, for example https://docs.example.org/guide")
     add.add_argument(
         "--paths", nargs="+", metavar="PREFIX", help="more path prefixes John AI may read under"
@@ -148,9 +148,9 @@ def add_sources_subcommands(commands: argparse._SubParsersAction[argparse.Argume
         action="store_true",
         help="allow a plain http address (never possible from chat)",
     )
-    remove = sub.add_parser("remove-site", help="unregister a site and erase what was read from it")
+    remove = sub.add_parser("remove-site")
     remove.add_argument("host", help="the site, for example docs.example.org")
-    listing = sub.add_parser("list-sites", help="the registered sites, with page and chunk counts")
+    listing = sub.add_parser("list-sites")
     for parser in (add, remove):
         parser.add_argument("--yes", action="store_true", help="do not ask first")
     for parser in (add, remove, listing):

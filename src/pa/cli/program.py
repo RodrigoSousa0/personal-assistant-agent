@@ -481,15 +481,11 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         "workflows",
         help="what John AI learned to do: list, show, on, off",
         description="Without a word it lists the learned workflows; `john workflows <name>` shows "
-        "one. Verbs: off <name>, on <name>, delete <name>, pin <name>, unpin <name>. "
-        "Developer: `eval run --scripted --out runs.json`, then `eval score runs.json`, in "
-        "two processes (the AD-35 families under sim/action-workflows).",
+        "one. Verbs: off <name>, on <name>, delete <name>, pin <name>, unpin <name>.",
     )
     workflows.add_argument("words", nargs="*", metavar="name-or-verb", help="see the description")
-    workflows.add_argument("--out", type=Path, help="eval run: where to write runs.json")
-    workflows.add_argument(
-        "--scripted", action="store_true", help="eval run: the offline scripted runner"
-    )
+    workflows.add_argument("--out", type=Path, help=argparse.SUPPRESS)  # `workflows eval run`
+    workflows.add_argument("--scripted", action="store_true", help=argparse.SUPPRESS)
     memory = commands.add_parser(
         "memory",
         help="what John AI remembers about you: show, forget, pin, export",
