@@ -20,6 +20,7 @@
 | [delivery/status.md](delivery/status.md) | The dated package and slice ledger: what was built, on which commit, with which evidence. |
 | [delivery/final-acceptance.md](delivery/final-acceptance.md) | The owner's final acceptance run on the real setup (6 December 2026). |
 | [delivery/architecture-audit-2026-12-06.md](delivery/architecture-audit-2026-12-06.md) | The architecture audit made before the delivery. |
+| [delivery/](delivery/) | Delivery working docs: the CLI design ([john-cli-design-v2.md](delivery/john-cli-design-v2.md)), the D4 and D5 plans, and the clean-install run on a fresh cloud machine ([clean-install-cloud-2026-12-08.md](delivery/clean-install-cloud-2026-12-08.md)). |
 | [decisions/](decisions/README.md) | Decision records AD-25 to AD-43 that add to or amend the plan's architecture. |
 | [plan/](plan/README.md) | The checksummed shared plan: requirements, architecture, development plan, backlog. |
 | [probes/results.md](probes/results.md) | Measured runtime evidence for the local model (context limits, thinking, tokens). |
