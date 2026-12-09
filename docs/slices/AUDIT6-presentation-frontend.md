@@ -198,6 +198,18 @@ an open task (now agrees with `/tasks`); `/status` showed `source_unavailable` f
 Brussels, nothing claims a booking. Note for the presenter: the flagship sends **two** Telegram
 messages, the new-task notice (with its buttons) and then the prepared notice with the options.
 
+## Deep-dive audit (AUDIT7, 9 December)
+
+Three read-only audits ran in parallel (flagship pipeline, startup and operations, every app
+screen); each finding was checked by hand before a fix. The flagship one found U18 above.
+
+| # | Finding | Fix |
+|---|---------|-----|
+| D1 | The phone's task page printed "Change a1a1a1" on every action line; the desktop folds it under Details (it only matters when matching an approval card). | The phone folds it the same way. |
+| D2 | A code approval said "Get a code first, then type it here." before any box existed. | "Tap Get a code first." (names the button that is there). |
+| D3 | Memory > Timeline at 1280 px beside the inspector: the drawing was fixed at 760 units in a 606 px box, so today's line and the last date sat behind a sideways scroll. | The drawing takes its box's width (12 px text kept; a 560 px floor scrolls rather than squash). Checked at 1024, 1280 and 1440. |
+| D4 | A task's history fell back to the raw code for three reasons the ledger writes: every task added in chat read "owner created", and dropped suggestions read "expired unanswered" or "stale on arrival". | "You added it", "Dropped: nobody answered it in time", "Dropped: it was already out of date when John read it". |
+
 ## Before you present (the owner, by hand)
 
 1. **Pull and restart.** `git pull` (or `john update` the day before, never on the day), then start
