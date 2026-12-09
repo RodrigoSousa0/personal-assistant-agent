@@ -18,6 +18,7 @@ __all__ = [
     "DB_FILE_NAME",
     "ENV_FILE_NAME",
     "RUN_ACTIVE_MESSAGE",
+    "RUN_BUSY_MESSAGE",
     "InstanceBusy",
     "data_dir_in_effect",
     "database_path",
@@ -27,7 +28,9 @@ __all__ = [
 
 DB_FILE_NAME = "pa.db"
 ENV_FILE_NAME = ".env"
-RUN_ACTIVE_MESSAGE = "john run is active; it will sync on its own"
+RUN_ACTIVE_MESSAGE = "john run is active; it will sync on its own"  # for `sync --now` only
+# Refusals of onboard, setup, connect and consent: they need the lock, and sync is beside the point.
+RUN_BUSY_MESSAGE = "john run is running; stop it first (Ctrl-C in its window)"
 
 
 class InstanceBusy(PaError):

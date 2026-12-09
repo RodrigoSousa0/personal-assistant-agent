@@ -923,3 +923,57 @@ def test_replace_never_reads_the_owners_own_updates_away(paired: Paired) -> None
     paired.run("pairing", "list", "--replace")
     assert files.read_offset() == 99
     assert len(files.read_pending().pending(paired.clock.now())) == 1
+
+
+# --- AUDIT6: lifecycle risks seen in a live demo ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("PA_MODE", "demo"), ("PA_RUN_WHATSAPP_INTERVAL_S", "10s")]
+)
+def test_a_bad_env_value_is_one_line_and_never_a_traceback(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, key: str, value: str
+) -> None:
+    (rig.db.parent / ".env").write_text(f"{key}={value}\n", encoding="utf-8")
+    code, out = call(rig, monkeypatch, "status", from_dotenv=True, cwd=rig.db.parent)
+    assert code == 1 and "Traceback" not in out
+    lines = out.strip().splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(f"invalid_input: {key} in ") and "is not valid" in lines[0]
+    assert ".env" in lines[0] and value not in lines[0].split("is not valid", 1)[1]
+
+
+def test_a_second_run_says_so_in_one_plain_sentence(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from pa.core.results import ErrorCategory
+    from pa.ops.paths import InstanceBusy
+
+    class BusySupervisor:
+        restart_requested = False
+        app_sessions = None
+
+        def __init__(self, *_a: object, **_k: object) -> None: ...
+
+        async def run(self) -> None:
+            raise InstanceBusy(ErrorCategory.SOURCE_UNAVAILABLE, "another process holds the lock")
+
+    async def close() -> None: ...
+
+    monkeypatch.setattr(app, "Supervisor", BusySupervisor)
+    monkeypatch.setattr(app, "install_stop_signals", lambda _s: lambda: None)
+    monkeypatch.setattr(app, "_runtime_parts", lambda *_a, **_k: (SimpleNamespace(), close))
+    from pa.ops.backup import instance_lock
+
+    with instance_lock(rig.db):  # the first `john run`
+        code, out = call(rig, monkeypatch, "run")
+    assert code == 1 and "started" not in out and "source_unavailable" not in out
+    assert "John AI is already running" in out and "Ctrl-C in its window" in out
+
+
+def test_stop_help_says_how_to_stop_john_itself(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    code, out = call(rig, monkeypatch, "help", "stop")
+    flat = " ".join(out.split())
+    assert code == 0 and "To stop John AI itself, press Ctrl-C in the john run window." in flat

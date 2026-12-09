@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
 import httpx
+from pydantic import ValidationError
 
 from pa.channel.commands import ConversationCommands
 from pa.channel.confirmations import yes_answers
@@ -2093,6 +2094,27 @@ def _searched(seams: ProgramSeams) -> tuple[str, ...]:
 def load_settings(seams: ProgramSeams) -> Settings:
     """The settings of a `john` run: the environment first, then the `.env` files above."""
     return Settings(_env_file=settings_files(seams))  # pyright: ignore[reportCallIssue] - runtime-only argument
+
+
+def invalid_settings_line(exc: ValidationError, seams: ProgramSeams) -> str:
+    """One line for a settings value that does not load: which key and file, and pydantic's reason,
+    never the value (it may be a secret). The reason of a custom validator can quote the value, so
+    only the built-in kinds are repeated."""
+    first = exc.errors(include_input=False, include_url=False)[0]
+    field = str(first["loc"][0]) if first["loc"] else "settings"
+    key = f"PA_{field}".upper()
+    where = "the environment"
+    for file in reversed(settings_files(seams)):  # the later file wins
+        try:
+            text = file.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if any(line.split("=", 1)[0].strip().upper() == key for line in text.splitlines()):
+            where = str(file)
+            break
+    custom = first["type"] in {"value_error", "assertion_error"}
+    reason = "the value is not accepted" if custom else str(first["msg"])
+    return f"invalid_input: {key} in {where} is not valid: {reason}"
 
 
 def _read_onboard_settings(seams: OnboardSeams, files: tuple[Path, ...]) -> Settings:

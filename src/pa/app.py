@@ -55,6 +55,7 @@ from pa.cli.program import (
     add_john_commands,
     detect_prog,
     first_run_for,
+    invalid_settings_line,
     load_settings,
     run_bare_session,
     run_onboard_command,
@@ -110,7 +111,13 @@ from pa.ops.onboarding import (
     owner_handles,
     run_onboarding_command,
 )
-from pa.ops.paths import RUN_ACTIVE_MESSAGE, database_path, env_search_paths
+from pa.ops.paths import (
+    RUN_ACTIVE_MESSAGE,
+    RUN_BUSY_MESSAGE,
+    InstanceBusy,
+    database_path,
+    env_search_paths,
+)
 from pa.ops.probes import (
     context_compare_probe,
     context_probe,
@@ -652,6 +659,11 @@ async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path
         for job in jobs:
             if job.kind is JobKind.OBLIGATION_REMINDER:
                 print(f"reminder {job.job_id} {job.state.value}")
+        if any(
+            r.outcome.failure and r.outcome.failure.category is ErrorCategory.SOURCE_UNAVAILABLE
+            for r in RunRepository(store.db).list_runs(ctx)
+        ):
+            print("The local model did not answer. Start Ollama, then run `john doctor --load`.")
         return all(
             job.state is JobState.SUCCEEDED for job in jobs if job.kind is JobKind.TRIAGE_WINDOW
         )
@@ -1265,6 +1277,12 @@ def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
             restart, sessions = anyio.run(
                 _serve_runtime, args, settings, OwnerId(owner), parts, close, sessions
             )
+        except InstanceBusy:  # a second `john run`: one plain sentence, not a typed failure
+            print(
+                "John AI is already running (another `john run` holds it). "
+                "Stop that one first: press Ctrl-C in its window."
+            )
+            return 1
         except PaError as exc:
             print(f"{exc.category.value}: {exc.failure.message}")
             return 1
@@ -1303,6 +1321,10 @@ async def _serve_runtime(
     restore = install_stop_signals(supervisor)
     logging_handle = configure_logging(settings.data_dir)  # `john logs` reads this file
     try:
+        # Said before "started", so a second `john run` never claims to have started. The
+        # supervisor takes the lock itself, so a race still ends in the same sentence.
+        if lock_is_held(args.db if args.db is not None else database_path(settings)):
+            raise InstanceBusy(ErrorCategory.SOURCE_UNAVAILABLE, "the instance lock is held")
         print(f"{owner_command('run')} started; Ctrl-C or SIGTERM stops it")
         await supervisor.run()
     finally:
@@ -1479,9 +1501,20 @@ def main(
     prog: str | None = None,
     seams: ProgramSeams | None = None,
 ) -> int:
+    seams = seams or ProgramSeams()
+    try:
+        return _main(argv, prog=prog, seams=seams)
+    except ValidationError as exc:
+        if exc.title != "Settings":
+            raise
+        # A bad `.env` value: one typed line that never shows the value, never a traceback.
+        print(invalid_settings_line(exc, seams))
+        return 1
+
+
+def _main(argv: Sequence[str] | None, *, prog: str | None, seams: ProgramSeams) -> int:
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     prog = prog or detect_prog(sys.argv[0] if argv is None else None)
-    seams = seams or ProgramSeams()
     if seams.ask_deps is None:
         seams.ask_deps = cli_ask_deps
     words = list(sys.argv[1:] if argv is None else argv)
@@ -1578,7 +1611,7 @@ def main(
         if args.google_command == "consent" and _run_is_active(args):
             # Consent replaces the credential `pa run` is syncing with; stop it first, as
             # `pa connect` requires.
-            print(f"{RUN_ACTIVE_MESSAGE}; stop it first, then consent")
+            print(f"{RUN_BUSY_MESSAGE}, then consent")
             return 1
         return run_google_command(args, print, confirm=terminal_confirm())
     if args.command == "onboard":

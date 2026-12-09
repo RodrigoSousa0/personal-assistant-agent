@@ -4065,12 +4065,13 @@ def _last_backup(folder: Path) -> datetime | None:
 
 
 def install_stop_signals(supervisor: Supervisor) -> Callable[[], None]:
-    """Make SIGTERM (and SIGBREAK on Windows) a graceful stop. Ctrl-C needs no handler: it
+    """Make SIGTERM (SIGHUP on POSIX, where a closed shell sends it; SIGBREAK on Windows) a
+    graceful stop. Ctrl-C needs no handler: it
     cancels the main task, and `Supervisor.run` still gives work in flight its grace period.
     Returns a function that restores the previous handlers. Call it inside the running loop,
     from the main thread."""
     loop = asyncio.get_running_loop()
-    names = ["SIGTERM", *(["SIGBREAK"] if sys.platform == "win32" else [])]
+    names = ["SIGTERM", "SIGHUP", *(["SIGBREAK"] if sys.platform == "win32" else [])]
     previous: dict[signal.Signals, object] = {}
 
     def handler(signum: int, frame: object) -> None:

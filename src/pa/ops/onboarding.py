@@ -81,7 +81,7 @@ from pa.obligations.service import ObligationService
 from pa.ops.backup import ensure_outside_repository
 from pa.ops.config import Settings
 from pa.ops.install import owner_command
-from pa.ops.paths import RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
+from pa.ops.paths import RUN_BUSY_MESSAGE, InstanceBusy, database_path
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
     GOOGLE_SECRETS,
@@ -821,7 +821,7 @@ def run_onboarding_command(
             return 0
         return _run_connect(args, settings, emit, seams, parts, secrets, clock, owner)
     except InstanceBusy:
-        emit(f"{RUN_ACTIVE_MESSAGE}; stop it first")
+        emit(RUN_BUSY_MESSAGE)
         return 1
     except PaError as exc:
         emit(f"{exc.category.value}: {exc.failure.message}")

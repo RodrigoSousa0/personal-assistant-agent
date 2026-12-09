@@ -154,7 +154,7 @@ from pa.ops.onboarding import (
     run_onboarding_command,
     run_setup,
 )
-from pa.ops.paths import RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
+from pa.ops.paths import RUN_BUSY_MESSAGE, InstanceBusy, database_path
 from pa.ops.run_status import lock_is_held
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.service import PROBLEM_SUMMARY, ServiceError, ServiceHost, install, read_status
@@ -1821,7 +1821,7 @@ def _whatsapp_run(ctx: OnboardContext) -> str:
         # yours and the names of your chats, which the log does not hold.
         if lock_is_held(ctx.db):
             raise OnboardStop(
-                RUN_ACTIVE_MESSAGE,
+                RUN_BUSY_MESSAGE,
                 f"stop john run (Ctrl-C in its window), then run {WHATSAPP_ONBOARD}",
             )
         console.say(
@@ -3126,7 +3126,7 @@ def run_onboard(
             ctx.db
         ):
             raise OnboardStop(
-                RUN_ACTIVE_MESSAGE, f"stop john run (Ctrl-C in its window), then run {ONBOARD}"
+                RUN_BUSY_MESSAGE, f"stop john run (Ctrl-C in its window), then run {ONBOARD}"
             )
         # With no .env the mode is the fixture default, which the owner may not realise; say so
         # now, unless the settings section is about to create the file (then say it after).
@@ -3167,7 +3167,7 @@ def run_onboard(
             console.say(f"Next: {stop.next_action}", kind="command")
         return 1
     except InstanceBusy:
-        console.step(current, StepState.FAILED, RUN_ACTIVE_MESSAGE)
+        console.step(current, StepState.FAILED, RUN_BUSY_MESSAGE)
         console.say(
             f"Next: stop john run (Ctrl-C in its window), then run {ONBOARD}", kind="command"
         )

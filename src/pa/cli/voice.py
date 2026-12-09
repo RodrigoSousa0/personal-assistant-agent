@@ -468,7 +468,8 @@ COMMANDS: tuple[CommandSpec, ...] = (
         mutating=True,
         detail=(
             "John AI makes no further step in the answer it is working on; a change it is already "
-            "making finishes first. It works while `john run` is up. Ctrl-C only stops waiting."
+            "making finishes first. It works while `john run` is up. Ctrl-C only stops waiting. "
+            "To stop John AI itself, press Ctrl-C in the john run window."
         ),
     ),
     CommandSpec(

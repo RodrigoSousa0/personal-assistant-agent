@@ -907,7 +907,7 @@ def test_it_refuses_while_pa_run_holds_the_instance_lock(world: World) -> None:
     with instance_lock(world.db):
         code = world.run()
 
-    assert code == 1 and "john run is active" in again.text
+    assert code == 1 and "john run is running; stop it first" in again.text
     assert next_lines(again.text) and "stop john run" in next_lines(again.text)[0]
 
 

@@ -258,7 +258,7 @@ def test_setup_is_refused_while_pa_run_holds_the_instance_lock(rig: Rig) -> None
     with instance_lock(rig.db):
         code, out = rig.run("setup", "--owner", str(OWNER))
 
-    assert code == 1 and "john run is active" in out
+    assert code == 1 and "john run is running; stop it first" in out
 
 
 # --- 2. john connect ----------------------------------------------------------------------------
@@ -1460,7 +1460,7 @@ def test_google_consent_is_refused_while_pa_run_holds_the_instance_lock(
     with instance_lock(db):
         assert main(["google", "consent", "--db", str(db), "--owner", str(OWNER)]) == 1
         said = capsys.readouterr().out
-        assert "john run is active" in said and "stop it first" in said
+        assert "john run is running; stop it first" in said
 
         # Without --db the default database for PA_DATA_DIR and PA_MODE is the one that counts.
         monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "data"))
@@ -1468,7 +1468,7 @@ def test_google_consent_is_refused_while_pa_run_holds_the_instance_lock(
         default_db = database_path(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
         with instance_lock(default_db):
             assert main(["google", "consent"]) == 1
-        assert "john run is active" in capsys.readouterr().out
+        assert "john run is running; stop it first" in capsys.readouterr().out
 
 
 # --- N2: a consent that lands while the account is being verified records nothing -----------
