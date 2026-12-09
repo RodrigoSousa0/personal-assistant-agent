@@ -792,9 +792,9 @@ def test_status_shows_runtime_health_while_the_instance_lock_is_held(
 
     lines = reply.splitlines()
     assert lines[0] == "Status \u00b7 running"
-    assert any(
-        line.startswith("\u26a0\ufe0f sync:gmail:1: failing (rate_limited x1") for line in lines
-    ), reply
+    assert any(line.startswith("\u26a0\ufe0f Gmail: failing (rate_limited x1") for line in lines), (
+        reply
+    )
     assert len(lines) <= 12
 
 
@@ -997,11 +997,16 @@ def test_every_pa_variable_the_guide_names_is_read_from_the_environment_and_dote
         assert config.get("env_file") == ".env", cls  # the guide says: put it in .env
         prefix = str(config.get("env_prefix", ""))
         read |= {(prefix + name).upper() for name in cls.model_fields}
-    # PA_JOHN_EXE is read by the desktop app (Rust) to find `john`, not by John's settings.
-    named = set(re.findall(r"\bPA_[A-Z][A-Z_]*\b", guide_text())) - {"PA_JOHN_EXE"}
+    named = set(re.findall(r"\bPA_[A-Z][A-Z_]*\b", guide_text()))
+    # Read by the desktop app from its own process environment, not by John AI's settings: the
+    # Rust source must really read each one, so the exception cannot outlive the reader.
+    desktop = REPO_ROOT / "desktop-app" / "src-tauri" / "src" / "main.rs"
+    read_by_desktop = {"PA_JOHN_EXE"}
+    for name in read_by_desktop:
+        assert f'env::var_os("{name}")' in desktop.read_text(encoding="utf-8"), name
 
     assert {"PA_MODE", "PA_RUN_OWNER", "PA_DATA_DIR", "PA_TELEGRAM_MINIMAL_REPLIES"} <= named
-    assert named <= read, sorted(named - read)
+    assert named - read_by_desktop <= read, sorted(named - read_by_desktop - read)
 
 
 # --- P1: the credential must still be the connection's account ---------------------------------

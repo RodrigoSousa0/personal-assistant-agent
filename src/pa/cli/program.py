@@ -529,7 +529,9 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         "minimal-replies setting. Default file: ./john-task-<handle>.html.",
     )
     export.add_argument("task", help="the task ID, or the first characters of it")
-    export.add_argument("--out", type=Path, help="where to write the file")
+    export.add_argument(
+        "--out", type=Path, help="where to write the file, or a folder for the default name"
+    )
     export.add_argument("--force", action="store_true", help="replace the file if it exists")
     owner(export)
     add_global_flags(export, suppress=True)
@@ -1152,6 +1154,12 @@ def _keyboard(
     return factory(ui.profile, menus_on, history)
 
 
+def _whatsapp_paired(settings: Settings) -> bool:
+    from pa.connectors.neonize_bridge import log_path as bridge_log_path
+
+    return bridge_log_path(settings.data_dir).is_file()
+
+
 def run_program_command(
     args: argparse.Namespace, settings: Settings, *, prog: str, seams: ProgramSeams | None = None
 ) -> int | None:
@@ -1161,6 +1169,15 @@ def run_program_command(
     if command is None and prog == "john":
         name = "session"
     elif command == "sources" and getattr(args, "sources_command", None) in SOURCES_TOOL_VERBS:
+        name = "sources"
+    elif (
+        command == "sources"
+        and getattr(args, "sources_command", None) is None
+        and not _whatsapp_paired(settings)
+    ):
+        # The chat list needs a paired WhatsApp; without it `john sources` is the overview of
+        # what John AI reads, which says how to connect WhatsApp, never a raw refusal.
+        args.sources_command, args.source = "show", None
         name = "sources"
     elif command in {
         "status",
@@ -1293,7 +1310,10 @@ def _task_export(args: argparse.Namespace, world: World, ui: Ui) -> int:
     if full is None or why is None or trail is None:
         ui.error("No task matches that ID.", None, ui.fix_copy("`john tasks` lists them."))
         return 1
-    target: Path = args.out or Path(f"john-task-{full.partition('_')[2][:6]}.html")
+    default_name = Path(f"john-task-{full.partition('_')[2][:6]}.html")
+    target: Path = args.out or default_name
+    if args.out is not None and args.out.is_dir() and not args.out.is_symlink():
+        target = args.out / default_name  # a folder: the default file name inside it
     page = render_proof_html(
         title=why.title, trail=trail_to_json(trail), exported_at=now, version=__version__
     )
@@ -1884,6 +1904,11 @@ def _pairing(
     )
     now = clock.now()
     if args.pairing_command == "list":
+        if not args.json and not _telegram_token_stored(env):
+            # Without a bot nobody can send a pairing request, running or not: say the real cause.
+            ui.note(Marker.ATTENTION, "Telegram is not set up, so no pairing request can arrive.")
+            ui.fix(ui.fix_copy("`john onboard telegram` sets it up."), indent=2)
+            return 1
         if args.replace:
             TelegramFiles(settings.data_dir).open_replace_window(now)
         _collect_requests(env, settings, ui, db, bool(args.replace), quiet=bool(args.json))
@@ -1917,6 +1942,16 @@ def _pairing(
         read=read,
         tty=_stdin_tty(seams),
     )
+
+
+def _telegram_token_stored(env: TelegramEnvironment) -> bool:
+    """Whether a bot token of the right shape is in the keyring; an unreadable store counts as
+    stored, so the caller's own error path names that problem instead."""
+    try:
+        token = env.secret_store().get(TOKEN_KEY)
+    except PaError:
+        return True
+    return bool(token) and TOKEN_SHAPE.fullmatch(token) is not None
 
 
 def _collect_requests(

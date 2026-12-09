@@ -209,6 +209,15 @@ def test_pairing_lists_no_code_and_approves_only_a_first_owner(prig: PRig) -> No
     assert prig.ports.telegram_pairing()["requests"] == []
 
 
+def test_pairing_says_whether_a_bot_is_set_up_and_never_carries_the_token(prig: PRig) -> None:
+    """Without a bot the app's Telegram screen told the owner to message one that did not exist
+    (personal-mode clean install); the listing now says so, as a flag only."""
+    assert prig.ports.telegram_pairing()["bot"] is False
+    prig.backend.set_password("personal-assistant-agent", TOKEN_KEY, TOKEN)
+    listing = prig.ports.telegram_pairing()
+    assert listing["bot"] is True and TOKEN not in str(listing)
+
+
 def test_pairing_never_replaces_the_bound_owner(prig: PRig) -> None:
     code = _pending(prig)
     service = "personal-assistant-agent"

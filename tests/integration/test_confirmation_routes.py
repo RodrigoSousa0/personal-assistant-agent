@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import logging
 import sqlite3
 import threading
@@ -516,6 +517,28 @@ def test_c1_a_calendar_title_is_third_party_text(rig: Rig) -> None:
 
     quoted = [p for p in row["preview"] if p["t"] == "quoted"]
     assert [p["text"] for p in quoted] == ["Dentist"] and quoted[0]["origin"] == "third_party"
+
+
+def test_a_held_calendar_change_is_a_confirmation_only_never_an_approval_on_today(
+    rig: Rig,
+) -> None:
+    """Today listed a `confirm_token` action among the approvals too: the app drew it twice and
+    its approval card answered 404 ("no longer waiting")."""
+    item = hold_calendar(rig, 0)
+    client = rig.client()
+    assert item.id in ids(client)
+    today = client.get("/api/v1/today")
+    assert today.status_code == 200, today.text
+    listed_actions = [
+        entry["action_id"]
+        for section in today.json()["sections"]
+        for entry in section["items"]
+        if entry.get("action_id")
+    ]
+    assert item.id not in listed_actions
+    inbox = client.get("/api/v1/inbox")  # the Focus card's approval comes from here
+    assert inbox.status_code == 200, inbox.text
+    assert item.id not in json.dumps(inbox.json())
 
 
 def test_item_9_an_item_is_listed_and_decidable_only_once_its_notice_was_shown(rig: Rig) -> None:

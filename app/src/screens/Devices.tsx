@@ -268,7 +268,9 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
   const resource = useResource<Devices>("/devices")
   const phone = useLayout() === "phone"
   const [pairing, setPairing] = useState<{ answer: Pairing; had: number } | null>(null)
-  const [failed, setFailed] = useState(false)
+  // Which sentence the banner shows: a 503 is the home-network listener (no private address on
+  // this computer, or it could not listen), anything else is John not answering.
+  const [failed, setFailed] = useState<"devicesFailed" | "devicesNoNetwork" | null>(null)
   const count = resource.data?.devices.length ?? 0
 
   // The list re-reads every 5 s; a new device means the phone paired, so the code is put away.
@@ -288,11 +290,11 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
   const starting = useOnce()
   const pair = () =>
     starting.run(async () => {
-      setFailed(false)
+      setFailed(null)
       try {
         setPairing({ answer: await startPairing(), had: count })
-      } catch {
-        setFailed(true)
+      } catch (error) {
+        setFailed(error instanceof ApiError && error.status === 503 ? "devicesNoNetwork" : "devicesFailed")
       }
     })
 
@@ -328,14 +330,14 @@ export function DevicesScreen({ back }: { back: ReactNode }) {
     <>
       {back}
       <PageTitle>{t("moreDevices")}</PageTitle>
-      {failed && phone ? (
+      {failed !== null && phone ? (
         <Note icon={TriangleAlert} tone="warning" role="alert">
-          {t("devicesFailed")}
+          {t(failed)}
         </Note>
-      ) : failed ? (
+      ) : failed !== null ? (
         <p className="hy-banner hy-banner--warning max-w-3xl" role="alert">
           <TriangleAlert aria-hidden="true" />
-          <span className="hy-banner__body">{t("devicesFailed")}</span>
+          <span className="hy-banner__body">{t(failed)}</span>
         </p>
       ) : null}
       <DataView

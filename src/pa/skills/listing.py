@@ -16,7 +16,7 @@ from the transport binding, never from the command's text). The worker never cal
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -88,9 +88,17 @@ class SkillListing:
     """Reads and switches the skills for one owner."""
 
     def __init__(
-        self, store: Store, clock: Clock, shipped: Sequence[ShippedSkill] | None = None
+        self,
+        store: Store,
+        clock: Clock,
+        shipped: Sequence[ShippedSkill] | None = None,
+        *,
+        unready_tools: Callable[[], Mapping[str, str]] = dict,
     ) -> None:
         self._registry = SkillRegistry(store, clock)
+        # The tools that exist but cannot run yet (web search without a key), so a built-in
+        # skill that reveals one says so, as `john sources` does, instead of a bare "on".
+        self._unready_tools = unready_tools
         # By name, whatever order the caller or the file system gave: every channel lists the same.
         self._shipped = tuple(
             sorted(shipped_skills() if shipped is None else shipped, key=lambda s: s.name)
@@ -130,8 +138,10 @@ class SkillListing:
             "",
             "Built in",
         ]
+        unready = self._unready_tools()
         for skill in self._shipped:
-            lines.append(f"  {skill.name} · on")
+            why = next((unready[tool] for tool in skill.tools if tool in unready), None)
+            lines.append(f"  {skill.name} · on" + (f", but {why}" if why else ""))
             lines.append(f"    {_clean(skill.description)}")
         lines.append("Written by John AI")
         if chat:
@@ -160,6 +170,11 @@ class SkillListing:
         ]
         return "\n".join(lines)
 
+    def _unready_note(self, tools: Sequence[str]) -> str:
+        unready = self._unready_tools()
+        why = next((unready[tool] for tool in tools if tool in unready), None)
+        return f" Its tool is {why}: john sources shows why." if why else ""
+
     def detail(self, ctx: TrustedContext, name: str) -> SkillsReply:
         require_owner_channel(ctx)
         shipped = next((s for s in self._shipped if s.name == name), None)
@@ -169,7 +184,7 @@ class SkillListing:
                     [
                         f"{name} · built-in skill",
                         "",
-                        "✓ On. It ships with John AI.",
+                        "✓ On. It ships with John AI." + self._unready_note(shipped.tools),
                         "",
                         f"  What it does      {_clean(shipped.description)}",
                         f"  Tools it reveals  {', '.join(shipped.tools)}",

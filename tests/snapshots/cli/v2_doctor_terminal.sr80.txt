@@ -1,13 +1,13 @@
 John AI health check · personal mode
 
 This computer
-  ✓ Python           3.12.13
+  ✓ Python   3.12.13
 Storage and secrets
-  ✗ Disk encryption  Not verified for the data folder
+  ✗ Storage  Not verified: disk encryption
 This terminal
-  ✓ Colours          no colour: the mono skin
-  ✓ Symbols          Unicode
-  ✓ Keyboard         typed commands only (no prompt_toolkit)
-  ✓ Screen reader    on: no art, no animation, numbered menus
+  ✓ Colours        no colour: the mono skin
+  ✓ Symbols        Unicode
+  ✓ Keyboard       typed commands only (no prompt_toolkit)
+  ✓ Screen reader  on: no art, no animation, numbered menus
 
 ✗ 1 problem. Fix it, then run john doctor again.

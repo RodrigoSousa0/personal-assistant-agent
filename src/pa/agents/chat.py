@@ -727,7 +727,9 @@ class ChatAgent:
         spent = max(0, round((self._clock.monotonic() - tick) * 1000))
         calls = chat_budget.episode.calls_used
         facts_position = await self._report_facts(ctx, state, before_seq, language)
-        styled = self._styled(outcome, model_text, state, language, wait_key)
+        styled = self._styled(
+            outcome, state.with_task_handles(model_text), state, language, wait_key
+        )
         text = styled.plain()
         final = chat_budget.episode
         plan: dict[str, object] = {

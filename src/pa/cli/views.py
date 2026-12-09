@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol
@@ -104,7 +104,12 @@ from pa.ops.doctor import (
 from pa.ops.logging import ActivityRecord, log_path, read_activity
 from pa.ops.run_status import RuntimeView
 from pa.ops.secrets import SecretStore
-from pa.ops.setup_steps import RETRIES_COMPACT, RETRIES_ON_ITS_OWN, fix_copy
+from pa.ops.setup_steps import (
+    DEMO_ACCOUNTS_FIX,
+    RETRIES_COMPACT,
+    RETRIES_ON_ITS_OWN,
+    fix_copy,
+)
 from pa.ops.sources import SourceRegistry
 from pa.web.search import WebSearchState
 
@@ -1243,16 +1248,7 @@ _NOT_READY = "not ready: "
 # Components of `RuntimeHealth` that get a row of their own when they fail. The others have a
 # row elsewhere (`owner_channel` is the Telegram row, `index_missing_personal` the Model block)
 # or are standing notes, not faults.
-_COMPONENT_LABELS = {
-    "triage": "Reading new messages",
-    "ask": "Answering questions",
-    "ask_delivery": "Sending answers",
-    "outbox": "Sending reminders",
-    "prepare": "Preparing next steps",
-    "backup": "Backups",
-    "prune": "Clean-up",
-    "sync": "Finding sources",
-}
+_COMPONENT_LABELS = voice.COMPONENT_LABELS
 
 
 def _health_item(line: str) -> tuple[str, bool, str] | None:
@@ -1299,6 +1295,7 @@ def _runtime_line_rows(
     build. A sync line is left out when the Sources block already shows that source as a problem
     (it reads the same failure from the database)."""
     rows: list[VRow] = []
+    synced: list[int] = []  # positions of the source rows, numbered apart below
     for line in lines:
         item = _health_item(line)
         if item is None:
@@ -1308,6 +1305,7 @@ def _runtime_line_rows(
             provider = name.split(":")[1]
             if provider in skip_providers or not (failing or detail.startswith(_NOT_READY)):
                 continue
+            synced.append(len(rows))
             rows.append(
                 VRow(
                     Marker.ATTENTION,
@@ -1344,6 +1342,10 @@ def _runtime_line_rows(
                 code="component_failing",
             )
         )
+    # Two demo chats are two sources: `Demo chat 1` and `Demo chat 2`, as in the Sources block.
+    names = voice.number_duplicates([rows[i].label for i in synced])
+    for i, name in zip(synced, names, strict=True):
+        rows[i] = replace(rows[i], label=name)
     return rows
 
 
@@ -1505,7 +1507,7 @@ def build_status_view(
                 Marker.TODO_OPTIONAL,
                 "Google",
                 "not connected: John AI cannot see your mail or calendar",
-                (fix_copy("google"),),
+                (f"`{DEMO_ACCOUNTS_FIX}`" if i.mode == "fixture" else fix_copy("google"),),
                 kind="info",
                 area="sources",
                 code="none",
@@ -1952,7 +1954,7 @@ DOCTOR_NAMES = {
     "mode": "Mode",
     "data dir": "Data folder",
     "secret store": "Secret store",
-    "storage": "Disk encryption",
+    "storage": "Storage",
     "autostart": "Autostart",
     "installed command": "Command",
     "hosted model": "Claude API",

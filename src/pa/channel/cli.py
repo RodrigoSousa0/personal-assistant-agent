@@ -45,6 +45,7 @@ from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
 from pa.core.models import (
     ActionState,
+    ApprovalMode,
     CapabilityId,
     OwnerCommand,
     RuntimeMode,
@@ -115,20 +116,33 @@ class CliResult:
 
 def read_inbox(store: Store, ctx: TrustedContext, now: datetime) -> Inbox:
     """The owner's approvals that are still open at `now`, soonest expiry first, and how many
-    were left unanswered past their window (those are counted, never listed)."""
+    were left unanswered past their window (those are counted, never listed). Only the exact
+    one-use approvals: a `confirm_token` action is a held chat change, listed and answered on the
+    confirmations list, so it is not shown (or opened as an approval card) here as well."""
     with store.db.reader() as conn:
         conn.execute("BEGIN")
         waiting = [
             action_from_row(row)
             for row in conn.execute(
                 "SELECT * FROM actions WHERE owner_id = ? AND state = ? AND expires_at > ?"
-                " AND redacted = 0 ORDER BY expires_at, action_id",
-                (ctx.owner_id, ActionState.AWAITING_APPROVAL.value, to_text(now)),
+                " AND redacted = 0 AND approval_mode = ? ORDER BY expires_at, action_id",
+                (
+                    ctx.owner_id,
+                    ActionState.AWAITING_APPROVAL.value,
+                    to_text(now),
+                    ApprovalMode.EXACT.value,
+                ),
             ).fetchall()
         ]
         expired = conn.execute(
-            "SELECT COUNT(*) FROM actions WHERE owner_id = ? AND state = ? AND expires_at <= ?",
-            (ctx.owner_id, ActionState.AWAITING_APPROVAL.value, to_text(now)),
+            "SELECT COUNT(*) FROM actions WHERE owner_id = ? AND state = ? AND expires_at <= ?"
+            " AND approval_mode = ?",
+            (
+                ctx.owner_id,
+                ActionState.AWAITING_APPROVAL.value,
+                to_text(now),
+                ApprovalMode.EXACT.value,
+            ),
         ).fetchone()[0]
         notices = [
             action_from_row(row)
@@ -323,7 +337,9 @@ def add_owner_subcommands(commands: argparse._SubParsersAction[argparse.Argument
         "reissue": "a new approval code, when the old one is lost",
     }
     for verb in CLI_VERBS:
-        description = APPROVE_HELP if verb == "approve" else helps[verb].capitalize() + "."
+        description = (
+            APPROVE_HELP if verb == "approve" else helps[verb][:1].upper() + helps[verb][1:] + "."
+        )
         sub = commands.add_parser(
             verb,
             help=helps[verb],

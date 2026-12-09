@@ -95,6 +95,20 @@ class ToolsService:
         self._telegram = telegram
         self._web_search = web_search
 
+    def web_search_state(self) -> str | None:
+        """The web search state the overview shows (`WebSearchState` value), or None where this
+        service was not told (a loop built without settings)."""
+        return self._web_search()
+
+    def unready_tools(self) -> dict[str, str]:
+        """The tools John AI has but cannot run now, each with the reason the skills list shows:
+        web search without its key (D5.8), or turned off by `PA_WEB_SEARCH=off`. Every channel
+        asks the same service, so the chat and the terminal agree."""
+        state = self._web_search()
+        if state in (None, "on"):
+            return {}
+        return {"web_search": "turned off in .env" if state == "off" else "not set up"}
+
     # --- the entries --------------------------------------------------------------------------
 
     def overview(self, ctx: TrustedContext) -> ToolsOverview:

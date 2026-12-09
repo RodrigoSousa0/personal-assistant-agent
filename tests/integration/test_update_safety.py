@@ -46,6 +46,7 @@ from pa.ops.backup import (
     verify_backup,
 )
 from pa.ops.config import Settings
+from pa.ops.engine import has_wal_reset_fix, version_tuple
 from pa.ops.paths import InstanceBusy
 from pa.ops.runtime import RuntimeParts, open_runtime_store
 from pa.ops.sources import SourceRegistry
@@ -82,6 +83,16 @@ with instance_lock(path):
         finally:
             conn.close()
 """
+
+# On an engine older than the supported one (Ubuntu's 3.45.1), erasing an event body leaves the
+# backup's FTS5 index failing `PRAGMA integrity_check`, so the verifier refuses the backup. The
+# supported build (3.53.1, Windows and uv's Python) passes; `john doctor` already warns that an
+# older engine is for synthetic data only.
+SUPPORTED_ENGINE = pytest.mark.skipif(
+    not has_wal_reset_fix(version_tuple(sqlite3.sqlite_version)),
+    reason="FTS5 index after erasure needs the supported SQLite (3.53.1)",
+)
+
 
 STARTER = """
 import sys, time
@@ -296,6 +307,7 @@ def test_open_store_still_refuses_with_no_holder_only_the_runtime_store_upgrades
 # --- 3, 4: the upgrade takes a restorable backup first ------------------------------------------
 
 
+@SUPPORTED_ENGINE
 def test_the_runtime_store_backs_up_first_then_migrates_and_logs_only_the_versions(
     pending: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -323,6 +335,7 @@ def test_the_runtime_store_backs_up_first_then_migrates_and_logs_only_the_versio
     assert str(pending.data) not in lines[0] and "evt_" not in lines[0]
 
 
+@SUPPORTED_ENGINE
 def test_that_backup_restores_with_the_same_rows_and_reopening_migrates_once(pending: Env) -> None:
     rows_before = table_counts(pending.db, COUNTED)
     assert all(rows_before.values()), rows_before
@@ -588,6 +601,7 @@ def test_a_crash_looping_start_makes_one_pre_upgrade_backup_and_keeps_the_older_
 # --- 11: restore -------------------------------------------------------------------------------
 
 
+@SUPPORTED_ENGINE
 def test_restore_migrates_its_building_copy_but_never_the_live_file(env: Env) -> None:
     world = build_world(env.data)
     world.store.close()

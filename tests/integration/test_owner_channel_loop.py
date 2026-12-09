@@ -924,7 +924,7 @@ def test_a_question_sent_while_the_bot_was_off_gets_one_fixed_line_and_is_not_st
     result = loop.process(old)
 
     assert result.outcome is LoopOutcome.REPLIED
-    assert w.channel.log[0].text.startswith("I was offline when you asked")
+    assert w.channel.log[0].text.startswith("I could not answer this in time")
     assert log.count(owner_ctx()) == 0 and typing.calls == 0
     assert "meeting" not in w.channel.log[0].text  # nothing of the question is echoed
 

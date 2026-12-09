@@ -28,7 +28,7 @@ from pa.channel.status import age_text
 from pa.core.clock import Clock
 from pa.core.models import TrustedContext
 from pa.db.store import Store
-from pa.ops.setup_steps import SETUP_STEPS, command_for_source
+from pa.ops.setup_steps import DEMO_ACCOUNTS_FIX, SETUP_STEPS, command_for_source
 
 
 class Mark(StrEnum):
@@ -64,7 +64,7 @@ class SkillEntry:
     name: str
     origin: str  # built_in, by_john, installed
     on: bool
-    note: str = ""  # a code: "no_key" for web search without its key
+    note: str = ""  # a code: "no_key" (web search has no key) or "web_off" (PA_WEB_SEARCH=off)
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,10 +199,19 @@ def source_key(typed: str) -> str | None:
 
 
 def _account_entry(
-    key: str, provider: str, label: str, what: str, rows: Sequence[ConnectionRow], now: datetime
+    key: str,
+    provider: str,
+    label: str,
+    what: str,
+    rows: Sequence[ConnectionRow],
+    now: datetime,
+    *,
+    demo: bool = False,
 ) -> SourceEntry:
     mine = [r for r in rows if r.provider == provider and r.state != "forgotten"]
-    fix = command_for_source(_SOURCE_KIND[key])
+    kind = _SOURCE_KIND[key]
+    # `john onboard google` refuses in demo mode; `john whatsapp pair` still links (probe mode).
+    fix = DEMO_ACCOUNTS_FIX if demo and kind != "whatsapp" else command_for_source(kind)
     if not mine:
         return SourceEntry(
             key, "accounts", label, Mark.NONE, "not_connected", (what,), fix, provider
@@ -234,16 +243,25 @@ def _web_entries(i: CatalogInputs) -> list[SourceEntry]:
     state = i.web_search
     if state == "on":
         search = SourceEntry("web_search", "web", "", Mark.OK, "search_on")
-    elif state in {"no_key", "no_keyring"}:
+    elif state == "no_key":
+        # Optional, like an account that is not connected: no key is a choice, not a fault, and
+        # `john status` already draws it as an optional step.
+        search = SourceEntry("web_search", "web", "", Mark.NONE, "search_no_key", fix=fix)
+    elif state == "no_keyring":
         search = SourceEntry("web_search", "web", "", Mark.FAIL, "search_no_key", fix=fix)
     else:
-        search = SourceEntry("web_search", "web", "", Mark.OFF, "search_off", fix=fix)
+        search = SourceEntry("web_search", "web", "", Mark.OFF, "search_off")
     return [sites, search]
+
+
+def _search_note(state: str | None) -> str:
+    """Why the web-search skill is off: `PA_WEB_SEARCH=off`, or no key to search with."""
+    return "web_off" if state == "off" else "no_key"
 
 
 def build_overview(i: CatalogInputs) -> ToolsOverview:
     sources: list[SourceEntry] = [
-        _account_entry(key, provider, label, what, i.connections, i.now)
+        _account_entry(key, provider, label, what, i.connections, i.now, demo=i.mode == "fixture")
         for key, provider, label, what in ACCOUNTS
     ]
     sources += _web_entries(i)
@@ -275,7 +293,7 @@ def build_overview(i: CatalogInputs) -> ToolsOverview:
             name,
             "built_in",
             on=searching or name != "web-search",
-            note="" if searching or name != "web-search" else "no_key",
+            note="" if searching or name != "web-search" else _search_note(i.web_search),
         )
         for name in i.shipped_skills
     ]

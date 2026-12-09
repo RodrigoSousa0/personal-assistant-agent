@@ -479,6 +479,25 @@ describe("a question waiting for the model", () => {
     expect(await screen.findByText("John's model is not reachable. Start Ollama, then try again.")).toBeInTheDocument()
     expect(screen.queryByText("Waiting for an earlier question")).toBeNull()
     expect(screen.getByTestId("activity")).toHaveTextContent("Getting ready to answer")
+    // Nothing is being written while the model is down, so the writing animation is not shown.
+    expect(screen.queryByRole("status", { name: "John is writing" })).toBeNull()
+  })
+
+  test("a question nobody has picked up yet says the model is not reachable too", async () => {
+    // The real personal-mode run: the turn had no activity yet, so it showed only "John is writing".
+    const fresh: Turn = { ...waiting("turn_301", "2026-11-24T07:20:00Z"), activity: null }
+    mockApi({ ...CHAT, ...page([fresh]), "/me": ok({ ...me, features: ["chat"], model: "unavailable" }) })
+    renderApp("#/chat")
+    expect(await screen.findByText("John's model is not reachable. Start Ollama, then try again.")).toBeInTheDocument()
+    expect(screen.queryByRole("status", { name: "John is writing" })).toBeNull()
+  })
+
+  test("a second question nobody has picked up yet still says an earlier one is ahead", async () => {
+    const fresh = (id: string, at: string): Turn => ({ ...waiting(id, at), activity: null })
+    mockApi({ ...CHAT, ...page([fresh("turn_301", "2026-11-24T07:20:00Z"), fresh("turn_302", "2026-11-24T07:21:00Z")]), "/me": ok({ ...me, features: ["chat"], model: "unavailable" }) })
+    renderApp("#/chat")
+    expect(await screen.findByText("Waiting for an earlier question")).toBeInTheDocument()
+    expect(screen.getAllByTestId("model-state")).toHaveLength(1)
   })
 
   test("the header says so too while the supervisor still runs", async () => {
@@ -504,5 +523,6 @@ describe("a question waiting for the model", () => {
     renderApp("#/chat")
     await screen.findByText("Getting ready to answer")
     expect(screen.queryByTestId("model-state")).toBeNull()
+    expect(screen.getByRole("status", { name: "John is writing" })).toBeInTheDocument()
   })
 })

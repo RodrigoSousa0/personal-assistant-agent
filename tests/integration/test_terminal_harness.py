@@ -1219,3 +1219,30 @@ def test_h3_stop_posts_the_line_through_the_chat_route_and_returns_one_sentence(
     last = posts(term)[-1]
     assert last[1] == "/api/v1/chat/messages" and json.loads(last[2])["text"] == "/stop"
     client.close()
+
+
+def test_a_question_the_model_has_not_started_on_is_reported_once_after_a_few_seconds(
+    term: Terminal,
+) -> None:
+    """While `john run` is up and the model is loading or down, the supervisor leaves the turn
+    `waiting`; a terminal without a spinner gets one SLOW call instead of minutes of silence."""
+    from pa.cli.harness_client import SLOW, SLOW_AFTER_S, STAGE
+
+    now = [0.0]
+    client = term.client(monotonic=lambda: now[0])
+    answer = term.answers.pop(QUESTION)
+    calls: list[tuple[str, str | None]] = []
+
+    def pause(seconds: float) -> bool:
+        now[0] += 6.0
+        if now[0] > SLOW_AFTER_S + 6:  # the model started after about 18 s
+            term.answers[QUESTION] = answer
+        term.pause(seconds)
+        return False
+
+    client.pause = pause
+    reply = client.answer(QUESTION, on_activity=lambda tool, cat: calls.append((tool, cat)))
+    assert reply == answer
+    assert calls[0] == (STAGE, "waiting")
+    assert calls.count((SLOW, None)) == 1
+    client.close()

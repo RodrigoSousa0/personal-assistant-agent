@@ -32,6 +32,7 @@ from pa.appserver.devices import (
 from pa.appserver.remote import RemoteControl
 from pa.appserver.server import LanListener, RemoteListener, create_app
 from pa.appserver.setup import setup_deps
+from pa.core.models import RuntimeMode
 from pa.ops.runtime import RuntimeParts, Supervisor
 from pa.ops.secrets import SecretStore
 from pa.ops.sources import SourceRegistry
@@ -539,6 +540,25 @@ def test_the_runtime_builds_the_remote_listener_on_the_app_port_plus_one(tmp_pat
         assert remote is not None
         assert remote.listener.port == sup._settings.app_port + 1  # pyright: ignore[reportPrivateUsage]
         assert not remote.listener.active
+    finally:
+        rig.arig.store.close()
+
+
+def test_personal_mode_builds_the_app_with_the_wifi_announcer(tmp_path: Path) -> None:
+    """Every other build here runs in fixture mode, where no announcer is made. In personal mode
+    the announcer's class was imported for type checks only, so `john run` logged `the app
+    could not be set up (NameError)` and served no app at all (clean install, personal mode)."""
+    from pa.appserver.discovery import Announcer
+
+    rig = make_phone_rig(tmp_path / "rig")
+    try:
+        sup = _supervisor(tmp_path, rig)
+        settings = sup._settings  # pyright: ignore[reportPrivateUsage]
+        sup._settings = settings.model_copy(update={"mode": RuntimeMode.PERSONAL})  # pyright: ignore[reportPrivateUsage]
+        sup._build_app()  # pyright: ignore[reportPrivateUsage]
+        lan, _devices = sup._lan  # pyright: ignore[reportPrivateUsage]
+        assert lan is not None
+        assert isinstance(lan._announcer, Announcer)  # pyright: ignore[reportPrivateUsage]
     finally:
         rig.arig.store.close()
 

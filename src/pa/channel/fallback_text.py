@@ -22,7 +22,7 @@ FALLBACK: dict[str, dict[str, str]] = {
         "minimal": "Your reply is ready. Run `john` to read it.",
         "too_long": "That message is too long. Please shorten it.",
         "rate": "That is a lot of questions this hour. Please wait a little.",
-        "stale": "I was offline when you asked, so I did not answer. Please ask again.",
+        "stale": "I could not answer this in time, so I left it. Please ask again.",
         # The hosted model is not taking calls (AD-34, D1.7e): one sentence per reason, none says
         # the turn took too long, none says to try again at once.
         "hosted_budget": (
@@ -60,7 +60,7 @@ FALLBACK: dict[str, dict[str, str]] = {
         "minimal": "A tua resposta está pronta. Corre `john` para a ler.",
         "too_long": "Essa mensagem é demasiado longa. Encurta-a, por favor.",
         "rate": "São muitas perguntas esta hora. Espera um pouco.",
-        "stale": "Estive offline quando perguntaste, por isso não respondi. Pergunta outra vez.",
+        "stale": "Não consegui responder a tempo, por isso deixei isto. Pergunta outra vez.",
         "hosted_budget": (
             "O orçamento mensal da API do Claude esgotou-se. Volto a responder no próximo mês, "
             "ou depois de o aumentares e reiniciares o `john run`."

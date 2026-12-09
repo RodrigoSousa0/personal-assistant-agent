@@ -223,3 +223,15 @@ def test_a_trail_without_awaiting_still_renders() -> None:
         title="T", trail={"id": "obl_1", "entries": []}, exported_at=NOW, version="1"
     )
     assert "Closes when" in page and "No action was proposed." in page
+
+
+def test_a_folder_given_as_out_gets_the_default_file_name_inside_it(
+    rig: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = rig.db.parent / "proofs"
+    folder.mkdir()
+    code, out = call(rig, monkeypatch, "task", "export", id_of(rig), "--out", str(folder))
+    target = folder / f"john-task-{id_of(rig).partition('_')[2][:6]}.html"
+    assert code == 0 and target.name in out
+    assert TITLE in target.read_text(encoding="utf-8")

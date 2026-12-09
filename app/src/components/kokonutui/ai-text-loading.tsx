@@ -32,12 +32,6 @@ interface AITextLoadingProps {
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 // Delay between neighbouring letters in the wave, in seconds.
 const WAVE_STEP = 0.07;
-const WAVE_CSS = `
-@keyframes kokonut-ai-wave { 50% { opacity: 0.3; } }
-.kokonut-ai-wave { animation: kokonut-ai-wave 1.6s ease-in-out infinite both; }
-@media (prefers-reduced-motion: reduce) { .kokonut-ai-wave { animation: none; } }
-`;
-
 const wordVariants = {
   enter: {},
   shown: { transition: { staggerChildren: 0.018 } },
@@ -111,10 +105,7 @@ export default function AITextLoading({
         className
       )}
     >
-      {/* React hoists and dedupes this, so several loaders share one copy. */}
-      <style href="kokonut-ai-wave" precedence="default">
-        {WAVE_CSS}
-      </style>
+      {/* The wave's keyframes are in styles/app.css: the app's CSP refuses an inline style element. */}
       <span className="sr-only">{label}</span>
       {/* With reduced motion the words swap with a fade only, and the
           letters hold still instead of waving. */}

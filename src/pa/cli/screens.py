@@ -37,7 +37,7 @@ from pa.cli.render import (
     shorten_path,
     t,
 )
-from pa.cli.theme import ASCII, UNICODE, Role
+from pa.cli.theme import ASCII, UNICODE, Role, ascii_safe
 from pa.cli.views import (
     BannerView,
     DoctorView,
@@ -375,7 +375,8 @@ def draw_reply(ui: Ui, reply: voice.Reply, taken: Sequence[str] = ()) -> None:
     """A reworded command reply: one marker line, then its fix at indent 2. A reply of several
     lines (the `/memory` listing) keeps them: the first carries the marker, the rest are drawn at
     indent 2, so a list is never wrapped into one paragraph."""
-    first, *rest = reply.text.splitlines() or [""]
+    text = reply.text if ui.profile.unicode else ascii_safe(reply.text)
+    first, *rest = text.splitlines() or [""]
     ui.line(ui.marker(reply.marker), " ", with_ids(ui, first, taken), hang=2)
     for piece in rest:
         if piece.strip():
@@ -1074,7 +1075,8 @@ def _doctor_detail(
     if name == "data dir":
         return shorten_path(detail, max(ui.width - 24, 20), ui.glyphs)
     if name == "storage" and status is Status.FAIL:
-        return "Not verified for the data folder"
+        parts = [label for key, label in _STORAGE_PARTS if f"{key}:" in detail]
+        return "Not verified: " + ", ".join(parts or ["the data folder"])
     if name == "ollama server" and status is Status.OK:
         shown = f"{detail.removeprefix('version ')} at {ollama_url}"
         # "this computer only" is a claim about inference; with the Claude API prompts do
@@ -1083,6 +1085,16 @@ def _doctor_detail(
     if name == "agent model" and status is Status.FAIL:
         return detail.split(" not found")[0] + " is not installed"
     return detail[:1].upper() + detail[1:] if status is Status.FAIL else detail
+
+
+# The storage row's detail is "<check>: <reason>; ..."; the screen names the checks in words.
+_STORAGE_PARTS = (
+    ("data_dir", "folder outside the repository"),
+    ("sqlite_engine", "SQLite engine"),
+    ("volume_encryption", "disk encryption"),
+    ("directory_access", "folder readable by you only"),
+    ("retention_smoke", "erasing message text"),
+)
 
 
 _DOCTOR_MARKER = {

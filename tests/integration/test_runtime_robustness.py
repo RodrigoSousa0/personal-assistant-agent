@@ -82,6 +82,9 @@ ANSWER = json.dumps(
     }
 )
 
+# The fixed "ask again" reply to an expired question, in each language it is written in.
+_STALE_TEXTS = frozenset({fallback("stale", "en"), fallback("stale", "pt")})
+
 
 def refused() -> ModelConnectionError:
     error = ModelConnectionError("synthetic-triage", "Connection error.", phase="connect")
@@ -515,7 +518,7 @@ async def test_an_expired_reply_uses_the_transport_language_and_never_guesses_fr
         )
         sup.wake_ask()
         await rig.vt.run_for(timedelta(minutes=2))
-    sent = [m.text for m in channel.adapter.log if "offline" in m.text.lower()]
+    sent = [m.text for m in channel.adapter.log if m.text in _STALE_TEXTS]
     assert sent == [fallback("stale", "pt")]
 
 
@@ -719,14 +722,14 @@ async def test_an_expired_question_gets_one_fixed_reply_and_is_not_asked_again(
         assert turn.created_at == old
         sup.wake_ask()
         await rig.vt.run_for(timedelta(minutes=2))
-        replies = [m.text for m in channel.adapter.log if "offline" in m.text.lower()]
+        replies = [m.text for m in channel.adapter.log if m.text in _STALE_TEXTS]
         assert replies == [fallback("stale", "en")]
         stored = log.recent(owner_ctx(), turn.session_id, 5)
         reply = stored[-1].reply
         assert reply is not None and reply.text == fallback("stale", "en")
 
         await rig.vt.run_for(timedelta(minutes=5))
-        assert len([m for m in channel.adapter.log if "offline" in m.text.lower()]) == 1
+        assert len([m for m in channel.adapter.log if m.text in _STALE_TEXTS]) == 1
 
 
 async def test_several_expired_questions_get_one_message_between_them(tmp_path: Path) -> None:
@@ -746,7 +749,7 @@ async def test_several_expired_questions_get_one_message_between_them(tmp_path: 
         sup.wake_ask()
         await rig.vt.run_for(timedelta(minutes=2))
         await rig.vt.run_for(timedelta(minutes=5))
-        offline = [m for m in channel.adapter.log if "offline" in m.text.lower()]
+        offline = [m for m in channel.adapter.log if m.text in _STALE_TEXTS]
         assert len(offline) == 1
         assert log.unanswered(owner_ctx(), rig.vt.clock.now() - timedelta(days=1)) == ()
 
@@ -776,7 +779,7 @@ async def test_a_question_from_before_the_window_or_from_the_terminal_gets_no_te
         )
         sup.wake_ask()
         await rig.vt.run_for(timedelta(minutes=3))
-    assert not [m for m in channel.adapter.log if "offline" in m.text.lower()]
+    assert not [m for m in channel.adapter.log if m.text in _STALE_TEXTS]
 
 
 class LanguageChannel(FakeChannel):

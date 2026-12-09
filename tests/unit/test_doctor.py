@@ -9,6 +9,7 @@ import pytest
 
 from pa.core.models import RuntimeMode
 from pa.core.results import ErrorCategory, PaError
+from pa.ops import doctor
 from pa.ops import secrets as secrets_module
 from pa.ops.config import Settings
 from pa.ops.doctor import (
@@ -244,8 +245,9 @@ def _personal(tmp_path: Path) -> Settings:
 
 
 def test_fixture_mode_passes_the_new_checks_without_touching_secrets_or_probes(
-    settings: Settings, tmp_path: Path
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(doctor, "secret_store_platform", lambda: True)
     checks = run_checks(
         settings,
         repo_root=tmp_path / "repo",
@@ -258,6 +260,24 @@ def test_fixture_mode_passes_the_new_checks_without_touching_secrets_or_probes(
     for name in ("secret store", "storage"):
         assert result[name].status is Status.OK
         assert result[name].detail == "not needed in fixture mode"
+
+
+def test_fixture_mode_off_windows_says_an_instance_still_needs_the_secret_store(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`john onboard instance` keeps the erasure key in the Credential Manager even in fixture
+    mode, so the doctor must not promise that no secret store is needed where there is none."""
+    monkeypatch.setattr(doctor, "secret_store_platform", lambda: False)
+    checks = run_checks(
+        settings,
+        repo_root=tmp_path / "repo",
+        transport=fake_ollama(),
+        guard=_forbidden_guard(tmp_path),
+    )
+    result = by_name(checks)
+    assert result["secret store"].status is Status.OK
+    assert "Windows Credential Manager" in result["secret store"].detail
+    assert result["storage"].detail == "not needed in fixture mode"
 
 
 def test_the_default_guard_in_fixture_mode_never_reaches_keyring(
@@ -390,3 +410,15 @@ def test_backups_row_fails_for_an_unreadable_newest_sidecar(
     checks = by_name(run_checks(settings, repo_root=tmp_path / "repo", transport=fake_ollama()))
     assert checks["backups"].status is Status.FAIL
     assert "unreadable" in checks["backups"].detail or "manifest" in checks["backups"].detail
+
+
+def test_the_storage_fix_names_the_storage_checks_that_failed() -> None:
+    from pa.ops.doctor import storage_remedy_for
+
+    sqlite_only = storage_remedy_for("sqlite_engine: SQLite 3.45.1 lacks WAL-reset fix")
+    assert "SQLite" in sqlite_only and "BitLocker" not in sqlite_only
+    both = storage_remedy_for(
+        "volume_encryption: not verified; directory_access: mode is 755, expected 700"
+    )
+    assert "BitLocker" in both and "readable by your account only" in both
+    assert "BitLocker" in storage_remedy_for("bitlocker")  # an unknown detail keeps the old fix

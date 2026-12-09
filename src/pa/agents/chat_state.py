@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from pa.channel.confirmations import ConfirmationRequest
+from pa.channel.owner_text import task_handle
 from pa.core.results import ErrorCategory, PaError
 from pa.memory import conversation
 
@@ -247,6 +248,34 @@ class TurnState:
         alias = f"{letter}{highest + 1}"
         self.aliases[alias] = AliasEntry(ref, label[:MAX_LABEL_CHARS])
         return alias
+
+    def with_task_handles(self, text: str) -> str:
+        """The model's reply with each task alias this turn issued (`T1`) written as the task's
+        handle (`#859af5`), which the owner sees everywhere else and can type back. The alias is
+        a tool-call name the owner never saw. Only whole aliases that code issued are replaced
+        (a run of letters and digits equal to one); no other word is read."""
+        handles = {
+            alias: task_handle(entry.ref.partition(":")[2])
+            for alias, entry in self.aliases.items()
+            if entry.ref.startswith("obligation:")
+        }
+        if not handles:
+            return text
+        out: list[str] = []
+        index = 0
+        while index < len(text):
+            if not text[index].isalnum():
+                out.append(text[index])
+                index += 1
+                continue
+            end = index
+            while end < len(text) and (text[end].isalnum() or text[end] == "_"):
+                end += 1
+            word = text[index:end]
+            after_mark = index > 0 and text[index - 1] in "#_"
+            out.append(handles[word] if word in handles and not after_mark else word)
+            index = end
+        return "".join(out)
 
     def supply(self, ref: str) -> None:
         """Record a reference the pack or a tool put in front of the model. Only the kinds

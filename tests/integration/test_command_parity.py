@@ -48,6 +48,7 @@ from pa.cli import screens, voice
 from pa.cli.local_channel import LocalOwnerChannel, ReplyKind
 from pa.cli.program import OWNER_COMMAND_VERBS, ProgramSeams
 from pa.cli.session import ALIASES
+from pa.cli.theme import ascii_safe
 from pa.core.models import (
     Connection,
     ConnectionState,
@@ -64,6 +65,7 @@ from pa.memory.identity import IdentityService
 from pa.memory.owner_profile import OwnerProfile
 from pa.ops.deletion_manifest import open_deletion_manifest
 from pa.ops.onboarding import OWNER_ENTITY_NAME
+from pa.web.search import WebSearchState
 from tests.cli_support import make_ui
 from tests.integration.d6_support import (
     CONTROL_CHAT,
@@ -341,12 +343,20 @@ def telegram_says(rig: Rig, text: str) -> tuple[str, bool]:
     return rig.adapter.log[-1].text, result.refused
 
 
+def same_web_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The terminal reads the web search state from settings and the secret store; the Telegram
+    rig is built without one. Both are told it is on, so `/skills` compares like with like."""
+    monkeypatch.setattr("pa.cli.program.web_search_state", lambda *_: WebSearchState.ON)
+
+
 def same_words(text: str) -> str:
     """The reply with the random part of each ID removed: two worlds built the same way differ
     only in the IDs that are drawn at random."""
     # Whitespace is collapsed: a terminal wraps a long line at its own width (Windows differs from
     # Linux), and a wrap changes line breaks, never words.
-    masked = re.sub(r"\b(obl|fact|act|evt|entity)_[0-9a-f]{32}\b", r"\1_ID", text)
+    # An ASCII terminal draws the chat's separators and checks in their ASCII forms
+    # (`theme.ascii_safe`): the same words, other symbols.
+    masked = re.sub(r"\b(obl|fact|act|evt|entity)_[0-9a-f]{32}\b", r"\1_ID", ascii_safe(text))
     masked = re.sub(r"(?<!\w)#[0-9a-f]{6}\b", "#ID", masked)  # a task handle (D11.10)
     return " ".join(masked.split())
 
@@ -430,6 +440,7 @@ def test_the_verb_says_the_same_as_telegram(
     worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str
 ) -> None:
     telegram, _, cli = worlds
+    same_web_search(monkeypatch)
     text, refused = telegram_says(telegram, SAMPLES[word])
     verb = OWNER_COMMAND_VERBS[word]
     assert verb is not None
@@ -476,6 +487,7 @@ def test_the_session_says_the_same_as_telegram(
     worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str
 ) -> None:
     telegram, _, cli = worlds
+    same_web_search(monkeypatch)
     text, refused = telegram_says(telegram, SAMPLES[word])
     answers = ("n",) if word == "forget" else ()  # the question after /forget chat
     _, out = john(cli, tmp_path, monkeypatch, lines=(SAMPLES[word], *answers, "/quit"))

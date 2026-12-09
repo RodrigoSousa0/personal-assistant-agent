@@ -176,7 +176,18 @@ ALLOWED = {
     "pa.connectors.whatsapp": "auth.py: `write_private`, the data folder's private-file helper",
     "pa.agents.fact_keys": "views.py: the name of the saved-language key, no model code",
     "pa.agents.prepared_offers": "views.py: `stored_offers`, a read of stored options, no model",
-    "socket": "server.py: binds the one loopback listening socket",
+}
+
+
+# Modules that may import `socket`, each with its reason.
+SOCKET_USERS = {
+    "server.py": "binds the one loopback listening socket",
+    "discovery.py": "the host name and the packed IPv4 address of the mDNS record, no socket",
+}
+
+# Third-party packages beyond the web stack, each allowed in one named file only.
+THIRD_PARTY_BY_FILE = {
+    "zeroconf": "discovery.py",  # the mDNS announcement of the phone listener (AD-36)
 }
 
 
@@ -214,9 +225,18 @@ def test_the_package_imports_no_model_provider_shell_browser_or_secret_code() ->
                 assert module in ALLOWED or any(module.startswith(a + ".") for a in ALLOWED), (
                     f"{name} imports {module}, which {path.name} may not"
                 )
-        # discovery.py only names this computer for mDNS (gethostname, inet_aton): no socket opened.
-        if name not in ("server.py", "discovery.py"):
+        if name not in SOCKET_USERS:
             assert "socket" not in imported(parse(name)), name
+        elif name == "discovery.py":
+            # Names and address packing only: the one listening socket stays in server.py.
+            used = {
+                node.attr
+                for node in ast.walk(parse(name))
+                if isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "socket"
+            }
+            assert used <= {"gethostname", "inet_aton"}, used
 
 
 # Every `pa.*` module the package may import, so a new import fails until it is added on purpose
@@ -550,8 +570,12 @@ def test_starlette_and_uvicorn_are_direct_dependencies_and_none_was_added() -> N
     assert "starlette" in declared and "uvicorn" in declared
     imports = set()
     for name in MODULES:
-        imports |= {m.split(".")[0] for m in imported(parse(name))}
-    assert "zeroconf" in declared  # discovery.py announces John on the Wi-Fi (AD-36)
-    third_party = imports - {"pa", "anyio", "starlette", "uvicorn", "pydantic", "zeroconf"}
+        tops = {m.split(".")[0] for m in imported(parse(name))}
+        for package, owner in THIRD_PARTY_BY_FILE.items():
+            if package in tops:
+                assert name == owner, f"{name} imports {package}; only {owner} may"
+                assert package in declared, f"{package} is not a declared dependency"
+        imports |= tops - set(THIRD_PARTY_BY_FILE)
+    third_party = imports - {"pa", "anyio", "starlette", "uvicorn", "pydantic"}
     stdlib = set(__import__("sys").stdlib_module_names)
     assert not (third_party - stdlib - {"__future__"}), third_party - stdlib

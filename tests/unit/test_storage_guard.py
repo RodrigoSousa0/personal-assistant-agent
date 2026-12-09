@@ -525,3 +525,90 @@ def test_the_real_sid_lookup_names_system_and_administrators() -> None:
     names = well_known_account_names()
     assert len(names) > 2  # English fallback plus the two looked-up names
     assert all(n == n.casefold() and "\\" in n for n in names)
+
+
+# --- A fresh install checks before setup creates the data folder --------------------------------
+
+
+class NewFolderAccess(FixedAccess):
+    def __init__(self, problems: tuple[str, ...] = ()) -> None:
+        super().__init__(Exception("problems_for must not run on a missing folder"))
+        self.new_problems = problems
+        self.asked: list[Path] = []
+
+    def problems_for_new(self, directory: Path) -> tuple[str, ...]:
+        self.asked.append(directory)
+        return self.new_problems
+
+
+def test_a_missing_data_folder_is_judged_by_the_probes_rule_for_a_new_folder(
+    tmp_path: Path,
+) -> None:
+    settings = personal_settings(tmp_path)
+    access = NewFolderAccess()
+    report = make_guard(tmp_path, access=access).admit(settings)
+
+    assert report.admitted
+    assert access.asked == [settings.data_dir.resolve()]
+    assert "not created yet" in report.get(AdmissionCheckName.DIRECTORY_ACCESS).reason
+    assert not settings.data_dir.exists()  # a check creates nothing
+
+
+def test_a_new_folder_that_would_not_be_private_is_refused(tmp_path: Path) -> None:
+    access = NewFolderAccess(("BUILTIN\\Users can read (inherited from C:\\)",))
+    assert failed(make_guard(tmp_path, access=access), personal_settings(tmp_path)) == {
+        AdmissionCheckName.DIRECTORY_ACCESS
+    }
+
+
+def test_a_probe_without_a_new_folder_rule_fails_closed_on_a_missing_folder(
+    tmp_path: Path,
+) -> None:
+    access = FixedAccess(FileNotFoundError())
+    assert failed(make_guard(tmp_path, access=access), personal_settings(tmp_path)) == {
+        AdmissionCheckName.DIRECTORY_ACCESS
+    }
+
+
+def test_an_existing_folder_still_gets_the_full_check(tmp_path: Path) -> None:
+    settings = personal_settings(tmp_path)
+    settings.data_dir.mkdir()
+    access = FixedAccess(("mode is 755, expected 700",))
+    assert failed(make_guard(tmp_path, access=access), settings) == {
+        AdmissionCheckName.DIRECTORY_ACCESS
+    }
+
+
+def test_icacls_reads_the_nearest_existing_parent_of_a_new_folder(tmp_path: Path) -> None:
+    seen: list[tuple[Sequence[str], Mapping[str, str]]] = []
+
+    def runner(argv: Sequence[str], env: Mapping[str, str]) -> tuple[int, str]:
+        seen.append((argv, env))
+        target = argv[1]
+        return 0, (
+            f"{target} NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n"
+            f"                      {ME}:(OI)(CI)(F)\n"
+            "                      BUILTIN\\Users:(OI)(CI)(RX)\n"
+            "\nSuccessfully processed 1 files; Failed processing 0 files\n"
+        )
+
+    probe = IcaclsAccessProbe(runner=runner, platform="win32", current_user=ME)
+    problems = probe.problems_for_new(tmp_path / "not" / "yet")
+
+    assert seen[0][0][1] == str(tmp_path)
+    assert len(problems) == 1
+    assert "BUILTIN\\Users" in problems[0] and f"inherited from {tmp_path}" in problems[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_posix_new_folder_needs_only_a_parent_this_user_can_create_in(tmp_path: Path) -> None:
+    probe = PosixAccessProbe()
+    assert probe.problems_for_new(tmp_path / "data") == ()
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o500)
+    try:
+        if os.access(locked, os.W_OK):  # root ignores the mode bits
+            pytest.skip("running as a user that can write anywhere")
+        assert probe.problems_for_new(locked / "data")
+    finally:
+        locked.chmod(0o700)

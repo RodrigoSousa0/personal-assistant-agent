@@ -104,7 +104,7 @@ It runs these sections in order:
 | `model` | Optional, in both flows (or by name, `john onboard model`): checks that the local Ollama answers and has the model. If Ollama is not running it says so in one line and waits for you to start it (Enter retries, `skip` carries on). Telegram does not depend on it: a skipped model is listed as to do. |
 | `sources` | Optional, in both flows: asks `Connect Gmail and Google Calendar now?` and then `Connect WhatsApp now?` (No by default for both; declining one still offers the other). A no is a to-do row, never a failed run: the summary then names what John AI cannot see and the command that connects it. A yes runs `google` or `whatsapp`. |
 | `whatsapp` | By name only (`john onboard whatsapp`; `sources` runs it for you). The copy says what is kept: John AI reads every chat on the account, groups included, never sends a message, and drops the message text `PA_CHAT_BODY_DAYS` days (7 by default) after it was read. It links like WhatsApp Web through an unofficial bridge, and WhatsApp may restrict accounts that use one. The QR code is drawn only in a live terminal that shows Unicode (Windows Terminal); anywhere else the step says so in one line and points to `john whatsapp pair`. After linking, every chat is read; no chat is picked to opt in. `Chats to leave out, for example 1 3` writes the exclude list (Enter or `0` leaves none out, `m` shows all chats); the exclusions are written before the account is registered, so a chat you leave out is never read. The picker shows each chat's name (the group subject or the contact's name) next to its short reference, busiest first, and "(no name yet)" when WhatsApp has not given one; names are kept only in a local file in the data folder (`whatsapp/chat-names.json`), never in the database, a log or a message, and are erased when you disconnect WhatsApp. A computer linked by an older version reconnects once, without a new QR code, to learn which account is yours and the names of your chats. The test row counts the messages of the last 30 days in the bridge log, without the chats you left out. |
-| `skills` | Lists the skills in three groups (built in, written by John AI, installed by you) and the calendar line. It asks nothing; a skill never adds a tool. A skill that needs a key shows `(not set up)` until the key is stored. |
+| `skills` | Lists the skills in three groups (built in, written by John AI, installed by you) and the calendar line. It asks nothing; a skill never adds a tool. A skill whose tool needs a key shows `on, but not set up` until the key is stored, as `john sources` does. |
 | `google` | By name only (`john onboard google`; `sources` runs it for you): asks for the path of the desktop OAuth client file you downloaded (section 5.1), stores it in the keyring, opens the Google consent in your browser and connects Gmail and Google Calendar. Each step is skipped when its result already exists, so a stopped run resumes. Not available in demo mode. |
 | `web` | Optional, in the advanced flow (or by name, `john onboard web`): first asks for web sites John AI may read (`Add a web site John AI may read? ...`), through the same code as `/sites add` (plain `http://` is refused), confirms each, and reads it once, at most 20 pages or 60 s, so it can say `read 14 pages`; John AI reads the rest when it runs. Then `Turn on web search? It needs a Tavily API key.` (No by default): a yes asks for the key at a hidden prompt and stores it in the Credential Manager only (section 7.4). The key is not checked until the first search. |
 | `autostart` | Optional, in both flows, on Windows only (or by name, `john onboard autostart`): offers `Start John AI when you sign in to Windows?` with No as the default. A yes creates the same task as `john service install` (section 7.2); a task that is already there is left as it is. Elsewhere a full run prints one line: `Start with Windows: only on Windows. Start John AI with john run.` |
@@ -673,11 +673,13 @@ prompt, and starting or stopping `john run` stays on this computer.
 Plain-language requests ("remind me to call the dentist Friday at 10", "mark that as done") from
 the terminal go through the same chat agent, the same checks and the same approval rules as in
 Telegram (one compose path); a change John AI wants you to confirm is asked as a `y/N` question
-after its reply. Only one process runs the model at a time:
-while `john run` is up, a question typed in the terminal is answered with "John AI is running, so
-ask on Telegram, or stop `john run` to ask here."; two terminals share a lock, and the second is
-told to ask again in a moment. A question typed here is stored, answered and settled in this process, and `john run` skips
-the terminal chat, so it never answers it a second time. The hourly cap on questions
+after its reply. Only one process runs the model at a time: while `john run` is up, a question
+typed in the terminal is sent to it through its local app and answered there (the spinner shows
+its stage). If the model has not started on the question after about 10 seconds (it is loading,
+busy or down), the terminal says "Waiting for the model" once; the question stays queued, Ctrl+C
+stops waiting, and after 12 minutes the terminal gives up while the question stays queued. With
+`john run` stopped, a question typed here is stored, answered and settled in this process, and a
+later `john run` skips the terminal chat, so it never answers it a second time. The hourly cap on questions
 (`PA_ASK_RATE_PER_HOUR`) counts the questions from Telegram and from the terminal together, from
 the stored conversation; the Telegram poller also keeps its own count in memory, which a restart
 resets.
@@ -982,6 +984,8 @@ Ctrl-D. `john --help` lists them too.
 | You see | What it means and what to do |
 |---|---|
 | `john doctor`: `volume_encryption` not verified | Personal mode needs the data folder's volume reported as encrypted. Turn on BitLocker or Windows device encryption, or point `PA_DATA_DIR` at an encrypted volume. Fixture mode (the default) runs none of these checks, which is why it refuses real accounts: set `PA_MODE=personal` in `.env` (section 3). |
+| `john doctor`: Storage, `directory_access` | The data folder is readable by another account. Keep it readable by your account only, or set `PA_DATA_DIR` to a new folder. A folder that does not exist yet is fine: the check reads the folder it would inherit from, and `john onboard` creates it. |
+| `john doctor`: Storage, `sqlite_engine` | This Python's SQLite is too old for personal data. Install a newer Python 3.12 and run the installer again. |
 | `personal mode refused, failed checks: ...` | Every failed check is listed. Fix each, run `john doctor`, try again. |
 | `john run is active; stop it first` | `john setup` and `john connect` need the instance lock that `john run` holds. Press Ctrl-C in its window. |
 | `no Google consent is stored` | Run sections 5.1 steps 5 and 6 again. |

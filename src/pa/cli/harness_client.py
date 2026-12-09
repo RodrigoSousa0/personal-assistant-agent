@@ -39,7 +39,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.memory.conversation import MAX_TURN_CHARS
 from pa.ops.file_lock import LockBusy, LockDenied, exclusive_file_lock
 
-__all__ = ["CLIENT_SENTENCES", "STAGE", "HarnessClient", "not_listening"]
+__all__ = ["CLIENT_SENTENCES", "SLOW", "STAGE", "HarnessClient", "not_listening"]
 
 _DECLINED = not_done("declined")  # the reason `CliConfirmations` uses for a No
 MAX_BODY_BYTES = 16 * 1024  # the server's cap (`pa.appserver.auth.MAX_BODY_BYTES`)
@@ -50,6 +50,11 @@ SIGNIN_LOCK_S = 5.0
 SIGN_OUT_TIMEOUT_S = 1.0
 # The tool name `on_activity` is given for a stage change (H2b); the category is the label.
 STAGE = "stage"
+# Given once (category None) when the supervisor has not started on the question after
+# `SLOW_AFTER_S` (the model is loading, busy or down): a terminal without a spinner says so instead
+# of waiting in silence for up to `WAIT_CAP_S`.
+SLOW = "slow"
+SLOW_AFTER_S = 10.0
 MAX_STAGE_WORD = 12  # the server's stage and tool words are short lowercase names
 
 # The client's own sentences: `key -> (category, sentence)`. Fixed; the session shows a sentence
@@ -448,6 +453,7 @@ class HarnessClient:
     ) -> Reply:
         started = self._monotonic()
         shown: str | None = None
+        told_slow = False
         while True:
             turn = self._poll(turn_id)
             state = turn.get("state")
@@ -457,6 +463,14 @@ class HarnessClient:
             if on_activity is not None and label is not None and label != shown:
                 shown = label  # one call per change: the session replaces its one spinner line
                 on_activity(STAGE, label)
+            if (
+                on_activity is not None
+                and not told_slow
+                and label == "waiting"
+                and self._monotonic() - started >= SLOW_AFTER_S
+            ):
+                told_slow = True
+                on_activity(SLOW, None)
             if self._monotonic() - started >= WAIT_CAP_S:
                 raise _fail("no_answer_in_time")
             after = turn.get("poll_after_ms")

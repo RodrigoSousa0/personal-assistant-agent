@@ -2009,7 +2009,7 @@ a task. Only dates and types decide; no wording is ever checked.
   themself is kept by the model through the `memory` tool (notes and profile lines, with history
   and size caps); there is no extraction call and no first-person or question-word check.
 - **Staleness and the day.** A question the transport says was sent more than ten minutes
-  before the bot saw it gets one fixed line ("I was offline when you asked ... ask again"), is
+  before the bot saw it gets one fixed line ("I could not answer this in time ... ask again"), is
   not stored and is not answered; otherwise the turn is dated by the transport's send time
   (clamped to now), and "today" is read against that day, not the processing day. The ask step
   also drops a stored question older than ten minutes silently.

@@ -325,6 +325,14 @@ describe("the other confirmed routes open the card with one plain sentence", () 
     expect(screen.getByTestId("held-what")).toHaveTextContent("can then talk to John")
   })
 
+  test("Telegram without a bot names the step that creates it, not a bot to message", async () => {
+    mockApi({ "/setup/telegram/pairing": ok({ schema: 1, requests: [], paired: null, bot: false }) })
+    renderApp("#/more/setup/telegram")
+    expect(await screen.findByTestId("telegram-no-bot")).toHaveTextContent("John has no Telegram bot yet")
+    expect(screen.getByText("john onboard telegram")).toBeInTheDocument()
+    expect(screen.queryByText("No requests waiting.")).toBeNull()
+  })
+
   test("Start with Windows", async () => {
     mockApi(held)
     renderApp("#/more/setup/service")

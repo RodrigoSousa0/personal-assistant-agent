@@ -14,6 +14,7 @@ import unicodedata
 from collections.abc import Sequence
 from datetime import datetime
 
+from pa.ops.setup_steps import DEMO_ACCOUNTS_FIX
 from pa.ops.tools_catalog import (
     Mark,
     McpServerEntry,
@@ -43,8 +44,8 @@ TEXT: dict[str, dict[str, str]] = {
         "sites_noun": "sites",
         "no_sites": "none yet",
         "search_on": "on: only when you ask",
-        "search_off": "off: John AI searches only when you ask",
-        "search_no_key": "on, but no Tavily key is saved",
+        "search_off": "off: PA_WEB_SEARCH=off in .env",
+        "search_no_key": "not set up (optional): no Tavily key is saved",
         "paired": "paired",
         "paired_bot": "{bot}, paired",
         "no_telegram": "not set up",
@@ -113,11 +114,16 @@ TEXT: dict[str, dict[str, str]] = {
             "Connecting {label} needs your computer: a sign-in or a file only you have. "
             "On your computer, run: {command}"
         ),
+        "connect_demo": (
+            "Demo mode connects no Google account. To connect {label}, {command} on your "
+            "computer and restart John AI."
+        ),
         "unknown_server": "John AI has no MCP server with that name. /mcp lists them.",
         "locked": "Too many wrong codes. Wait a few minutes, then ask again.",
         "stops_working": "These skills stop working: {names}.",
         "skills_off_note": "off ({note})",
         "no_key": "no Tavily key yet",
+        "web_off": "turned off in .env",
         "mcp_server": "{name}: built in, {n} tools that only read: {tools}",
         "mcp_owner": "{name}: added by you, {on} of {n} tools on",
         "mcp_owner_tools_changed": (
@@ -191,8 +197,8 @@ TEXT: dict[str, dict[str, str]] = {
         "sites_noun": "sites",
         "no_sites": "nenhum ainda",
         "search_on": "ligada: só quando pedires",
-        "search_off": "desligada: o John AI só pesquisa quando pedires",
-        "search_no_key": "ligada, mas sem chave Tavily guardada",
+        "search_off": "desligada: PA_WEB_SEARCH=off no .env",
+        "search_no_key": "não configurada (opcional): sem chave Tavily guardada",
         "paired": "emparelhado",
         "paired_bot": "{bot}, emparelhado",
         "no_telegram": "não configurado",
@@ -263,11 +269,16 @@ TEXT: dict[str, dict[str, str]] = {
             "Ligar {label} precisa do teu computador: um início de sessão ou um ficheiro só teu. "
             "No teu computador, corre: {command}"
         ),
+        "connect_demo": (
+            "O modo de demonstração não liga nenhuma conta Google. Para ligar {label}, define "
+            "PA_MODE=personal no .env do teu computador e reinicia o John AI."
+        ),
         "unknown_server": "O John AI não tem nenhum servidor MCP com esse nome. /mcp lista-os.",
         "locked": "Demasiados códigos errados. Espera uns minutos e pede outra vez.",
         "stops_working": "Estas competências deixam de funcionar: {names}.",
         "skills_off_note": "desligada ({note})",
         "no_key": "ainda sem chave Tavily",
+        "web_off": "desligada no .env",
         "mcp_server": "{name}: incluído, {n} ferramentas que só leem: {tools}",
         "mcp_owner": "{name}: adicionado por ti, {on} de {n} ferramentas ligadas",
         "mcp_owner_tools_changed": (
@@ -537,6 +548,5 @@ MCP_LOCAL_COMMANDS = {
 
 
 def connect_reply(entry: SourceEntry, language: str | None = None) -> str:
-    return word(
-        "connect_local", language, label=label_of(entry, language), command=entry.fix or "john"
-    )
+    code = "connect_demo" if entry.fix == DEMO_ACCOUNTS_FIX else "connect_local"
+    return word(code, language, label=label_of(entry, language), command=entry.fix or "john")

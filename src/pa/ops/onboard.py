@@ -141,6 +141,7 @@ from pa.ops.doctor import (
     format_usd_nano,
     hosted_model_problem,
     scrub_url,
+    storage_remedy_for,
     stored_hosted_key,
 )
 from pa.ops.install import install_command, owner_command
@@ -812,9 +813,6 @@ _FIXES = {
     "data dir": "set PA_DATA_DIR in .env to a folder outside the repository",
     "secret store": "the Windows Credential Manager must store and read back a secret; sign in "
     "as a normal Windows user and try again",
-    "storage": "turn on BitLocker or Windows device encryption (or point PA_DATA_DIR at an "
-    "encrypted volume) and keep the folder readable by your account only; see docs/setup.md "
-    "section 9",
 }
 
 
@@ -829,6 +827,13 @@ def _doctor_checks(ctx: OnboardContext) -> list[Check]:
     ]
 
 
+def _fix_for(failed: Check) -> str:
+    """The storage row's fix names the storage checks that failed."""
+    if failed.name == "storage":
+        return storage_remedy_for(failed.detail)
+    return _FIXES.get(failed.name, "fix it")
+
+
 def _doctor_check(ctx: OnboardContext) -> SectionStatus:
     try:
         checks = _doctor_checks(ctx)
@@ -837,7 +842,7 @@ def _doctor_check(ctx: OnboardContext) -> SectionStatus:
     failed = next((c for c in checks if c.status is Status.FAIL), None)
     if failed is None:
         return SectionStatus("doctor", True, CHECKS_FINE)
-    fix = _FIXES.get(failed.name, "fix it")
+    fix = _fix_for(failed)
     return SectionStatus(
         "doctor", False, f"{failed.name}: {failed.detail}", f"{fix}, then run {ONBOARD} doctor"
     )
@@ -862,7 +867,7 @@ def _doctor_run(ctx: OnboardContext) -> str:
         ctx.console.step(f"doctor: {check.name}", state, detail)
     failed = next((c for c in checks if c.status is Status.FAIL), None)
     if failed is not None:
-        fix = _FIXES.get(failed.name, "fix it")
+        fix = _fix_for(failed)
         raise OnboardStop(f"{failed.name}: {failed.detail}", f"{fix}, then run {ONBOARD} doctor")
     if _hosted(ctx):
         ctx.console.say(
@@ -1544,9 +1549,17 @@ def _sources_check(ctx: OnboardContext) -> SectionStatus:
         "sources",
         False,
         "not connected: John AI cannot see your mail or your calendar",
-        command_for_source("email"),
+        _demo_sources_fix(ctx) or command_for_source("email"),
         required=False,
     )
+
+
+def _demo_sources_fix(ctx: OnboardContext) -> str | None:
+    """In demo mode `john onboard google` refuses too, so pointing there is a dead end: the one
+    action that connects a real account is switching to personal mode. None outside demo mode."""
+    if ctx.settings.mode is RuntimeMode.FIXTURE and not ctx.seams.synthetic:
+        return f"set PA_MODE=personal in {ctx.seams.env_path.name}, then run {ONBOARD} sources"
+    return None
 
 
 def _sources_run(ctx: OnboardContext) -> str:
@@ -1556,9 +1569,10 @@ def _sources_run(ctx: OnboardContext) -> str:
     status = _sources_check(ctx)
     if status.done:
         return status.detail
+    demo_fix = _demo_sources_fix(ctx)
+    if demo_fix is not None:
+        raise OnboardStop("demo mode uses demo sources, never your accounts", demo_fix)
     fix = command_for_source("email")
-    if ctx.settings.mode is RuntimeMode.FIXTURE and not ctx.seams.synthetic:
-        raise OnboardStop("demo mode uses demo sources, never your accounts", fix)
     if not ctx.interactive:
         raise OnboardStop(status.detail, fix)
     stopped: OnboardStop | None = None
@@ -1979,9 +1993,10 @@ def _skills_run(ctx: OnboardContext) -> str:
         kind="hint",
     )
     groups = _skill_groups(ctx)
-    searching = _web_state(ctx) is WebSearchState.ON
+    state = _web_state(ctx)
+    why = "turned off in .env" if state is WebSearchState.OFF else "not set up"
     built = ", ".join(
-        f"{name} (not set up)" if name == "web-search" and not searching else name
+        f"{name} ({why})" if name == "web-search" and state is not WebSearchState.ON else name
         for name in groups.built_in
     )
     console.step("skills: built in", StepState.DONE, built)
@@ -2340,7 +2355,9 @@ def _web_search_part(ctx: OnboardContext) -> str:
         )
         if not console.confirm(SEARCH_QUESTION, default=False):
             console.step(
-                "web: search", StepState.SKIPPED, "off: john web-search enable turns it on later"
+                "web: search",
+                StepState.SKIPPED,
+                "not turned on: john onboard web turns it on later",
             )
             return "web search is off"
     for attempt in range(1, MAX_TRIES + 1):

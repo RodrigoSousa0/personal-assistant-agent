@@ -58,30 +58,22 @@ EXIT_INTERRUPTED = 130
 def add_global_flags(parser: argparse.ArgumentParser, *, suppress: bool = False) -> None:
     """The flags every screen understands (spec 5.7). The root parser gets them with their
     defaults; a verb's parser gets them with `suppress=True`, so a flag given before the verb is
-    not overwritten by the verb's own default."""
+    not overwritten by the verb's own default. A flag the parser already has (a verb with a
+    `--json` of its own, or a second call) is left as it is."""
     default: object = argparse.SUPPRESS if suppress else False
-    parser.add_argument(
-        "-v", "--verbose", action="store_true", default=default, help="add internal names"
+    taken = parser._option_string_actions  # argparse has no public lookup of a parser's options
+    flags: tuple[tuple[tuple[str, ...], str], ...] = (
+        (("-v", "--verbose"), "add internal names"),
+        (("--json",), "print one JSON document"),
+        (("--no-color",), "same as NO_COLOR=1"),
+        (("--ascii",), "use ASCII symbols"),
+        (("--screen-reader",), "no art or animation, numbered menus"),
+        (("--no-menus",), "type commands instead of using arrow-key menus"),
     )
-    parser.add_argument(
-        "--json", action="store_true", default=default, help="print one JSON document"
-    )
-    parser.add_argument(
-        "--no-color", action="store_true", default=default, help="same as NO_COLOR=1"
-    )
-    parser.add_argument("--ascii", action="store_true", default=default, help="use ASCII symbols")
-    parser.add_argument(
-        "--screen-reader",
-        action="store_true",
-        default=default,
-        help="no art or animation, numbered menus",
-    )
-    parser.add_argument(
-        "--no-menus",
-        action="store_true",
-        default=default,
-        help="type commands instead of using arrow-key menus",
-    )
+    for names, text in flags:
+        free = tuple(name for name in names if name not in taken)
+        if free and free[-1] == names[-1]:
+            parser.add_argument(*free, action="store_true", default=default, help=text)
 
 
 def flags_from_args(args: argparse.Namespace) -> Flags:
