@@ -40,7 +40,7 @@ Tick a box only when you saw the expected result yourself.
 |---|---|---|---|
 | 3.1 MCP | `uv run john mcp` (and Setup → Other programs) | each configured server listed with its tools | the output |
 | 3.2 Web search | Setup → Keys → Tavily; in Chat ask a question that needs the web | an answer with its source named | the chat reply |
-| 3.3 Flights (flagship) | send yourself the Christmas message in the WhatsApp test chat ("vens a Lisboa no Natal?") | a travel task; after preparation, typed flight options on the task; nothing is booked | the task's "How John followed it through" |
+| 3.3 Flights (flagship) | flight search on (setup section 7.3, home airport `BRU`); in the selected WhatsApp chat a contact writes "Vens passar o Natal a Lisboa? Chegamos dia 20 de dezembro." and you answer "Sim!" from your own phone (or `/accept` the invitation task in Telegram) | a travel task; after preparation, typed flight options on the task and in one Telegram notice; nothing is booked. "Natal" alone is not one certain day, and the synthetic site answers only BRU to LIS on 20 Dec 2026, so keep exactly that message | the task's "How John followed it through" |
 
 ## 4. Follow-through and memory
 

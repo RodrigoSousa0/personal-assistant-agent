@@ -37,7 +37,7 @@ uv run john app
 healthy. To show the terminal in English on a computer set to another language, start it with
 `$env:LANG = "en_US.UTF-8"`.
 
-## The walk-through (about nine minutes)
+## The walk-through (about eleven minutes)
 
 The thread through every step: **John follows through on what people ask of you, and it can prove
 each step.** Name the difference from a general agent (Hermes, OpenClaw) as you go.
@@ -55,6 +55,17 @@ each step.** Name the difference from a general agent (Hermes, OpenClaw) as you 
    Thursday?"). While it travels, show the Activity panel in Chat: each agent step (triage, planner,
    specialist) with its calls, seconds and tokens against the budget. When the task appears, open it
    and show its evidence line. *Expect one to three minutes with lowered intervals.*
+3b. **The flagship: Christmas becomes a trip (2 min).** Beforehand: flight search on (`john onboard
+   travel --flow advanced` with home airport `BRU`, then `john workflow seed flights --approve`;
+   setup section 7.3). In the selected WhatsApp chat, a contact (a second phone) writes
+   **"Vens passar o Natal a Lisboa? Chegamos dia 20 de dezembro."** and you answer **"Sim!"** from
+   your own phone, so the trip is yours (or `/accept` the invitation task in Telegram). John makes a
+   travel task, checks the calendar and your preferences, reads the synthetic flight site and sends
+   one Telegram notice with typed one-way options. Open the task: the options, the source line, and
+   the state still open, because John never books. *Use exactly this message: "Natal" alone is not
+   one certain day (John says so instead of searching), and the synthetic site answers only Brussels
+   to Lisbon on 20 December 2026.* If it does not arrive in time, show the same screen from the
+   sample data (`?fixtures=all`, the Christmas task).
 4. **Changes, and who may approve them (1.5 min).** Ask in Chat for a calendar change ("move my
    study block on Tuesday to 14:00"): your own chat turn is the approval, so it runs at once and the
    reply shows the result read back from the calendar. A change John proposes from a source (a
