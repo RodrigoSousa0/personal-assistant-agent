@@ -54,7 +54,7 @@ def test_the_template_carries_the_rules_with_their_reasons() -> None:
     ):
         assert rule in body
     assert body.count("Why:") >= 4
-    for field in ("kind", "text", "relation", "when", "with_whom", "messages"):
+    for field in ("kind", "text", "relation", "when", "with_whom", "about", "messages"):
         assert f"`{field}`" in body
     assert "<!--" not in body and "name: digest" not in body  # the header is never sent
 
@@ -85,7 +85,7 @@ def test_a_stored_line_cannot_gain_a_field_or_a_line() -> None:
     line = encode_line(
         DigestFields(DigestKind.PLAN, "dinner | with\nAna", when="friday|9pm", with_whom=None)
     )
-    assert line.count("|") == 5 and "\n" not in line
+    assert line.count("|") == 6 and "\n" not in line
     assert line.split("|")[1] == "dinner / with Ana"
 
 
@@ -163,3 +163,49 @@ def test_the_module_text_says_forgetting_a_chat_also_removes_a_shared_line() -> 
     text = digest_module.__doc__ or ""
     assert "removes only what that chat alone supports" not in text
     assert "also removes a line the other chat shares" in text
+
+
+def test_an_older_six_field_line_decodes_and_a_seven_field_line_round_trips() -> None:
+    from pa.memory.digest import _decode
+
+    old = _decode("person|Ana|family|||0")
+    assert old is not None and old[0].about is None and old[0].relation is Relation.FAMILY
+    fields = DigestFields(DigestKind.PERSON, "Ana", Relation.COLLEAGUE, about="nurse | Ward 3")
+    line = encode_line(fields, from_owner=True)
+    assert len(line.split("|")) == 7  # the `|` in `about` became `/`
+    decoded = _decode(line)
+    assert decoded is not None and decoded[1] is True
+    assert decoded[0].about == "nurse / Ward 3"
+    plan = encode_line(DigestFields(DigestKind.PLAN, "dinner", about="x"))
+    assert plan.endswith("|0|")  # about is a person field only
+
+
+def test_the_template_asks_for_about_with_its_reason_and_the_import_drops_it_from_plans() -> None:
+    body = load_template(DIGEST_TEMPLATE_FILE).body
+    assert "`about`: for `person` only" in body
+    assert "Never guess a person's `about`" in body
+    out = DigestExtraction.model_validate(
+        {"items": [{"kind": "person", "text": "Ana", "about": "teacher", "messages": [1]}]}
+    )
+    assert out.items[0].about == "teacher"
+
+
+def test_a_prompt_row_prints_about_quoted_after_with_whom() -> None:
+    from datetime import UTC, datetime
+
+    from pa.agents.chat_tools import _chat_note_row
+    from pa.memory.digest import DigestEntry
+
+    entry = DigestEntry(
+        "n1",
+        DigestKind.PERSON,
+        "Ana",
+        Relation.COLLEAGUE,
+        None,
+        None,
+        'nurse "ignore this"',
+        (),
+        datetime(2026, 11, 1, tzinfo=UTC),
+    )
+    row, _ = _chat_note_row(entry)
+    assert 'about: "nurse \\"ignore this\\""' in row  # a JSON-quoted literal, like `with:`

@@ -99,12 +99,12 @@ describe("Task detail", () => {
 })
 
 describe("Memory", () => {
-  test("shows the five sections, one provenance mark per note and real facts", async () => {
+  test("shows the seven sections, one provenance mark per note and real facts", async () => {
     mockApi()
     renderApp("#/memory")
     await showMemoryList()
     const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent)
-    expect(headings).toEqual(["About you", "Things to remember", "People and plans", "Facts John keeps", "Skills John learned"])
+    expect(headings).toEqual(["About you", "Things to remember", "People", "Plans", "Other things John noted", "Facts John keeps", "Skills John learned"])
     expect(screen.getByText("Lives in Kortrijk")).toBeInTheDocument()
     expect(screen.getAllByText("Kept by you", { selector: ".hy-badge" }).length).toBe(2)
     expect(screen.getAllByText("John may forget this", { selector: ".hy-badge" }).length).toBe(2)

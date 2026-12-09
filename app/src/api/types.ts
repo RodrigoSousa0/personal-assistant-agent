@@ -214,6 +214,10 @@ export interface MemoryDigest {
   relation: Relation | null
   when: string | null
   with_whom: string | null
+  /** A person only: their role or how the owner knows them, as the messages said it. */
+  about: string | null
+  /** Short ids of the other lines that share a source message with this one (structure, never names). */
+  linked: string[]
   from_owner: boolean
   /** The provider of the line's sources (`gmail`, `whatsapp`, ...); null when they mix or are gone. */
   provider: string | null

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import type { Memory, MemoryDigest, MemoryFact, MemoryNote, MemorySource } from "@/api/types"
 import { command } from "@/api/harness"
 import { useResource } from "@/api/useResource"
-import { layoutMemory, MemoryMap, newestNotes, type MapNode } from "@/components/MemoryMap"
+import { layoutMemory, MemoryMap, type MapNode } from "@/components/MemoryMap"
 import { MemoryTimeline } from "@/components/MemoryTimeline"
 import { HeldCard } from "@/components/tools/parts"
 import { Waiting } from "@/components/Waiting"
@@ -391,8 +391,8 @@ function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
     const line = item.line
     return (
       <p className={facts}>
-        <Badge tone="info">{digestKindLabel(t, line.kind)}</Badge>
-        {line.relation ? <Badge>{relationLabel(t, line.relation)}</Badge> : null}
+        {line.kind === "person" || line.kind === "plan" ? null : <Badge tone="info">{digestKindLabel(t, line.kind)}</Badge>}
+        {specific(line) ? <Badge>{relationLabel(t, line.relation)}</Badge> : null}
         {line.when ? (
           <span>
             {t("digestWhen")} <Text value={line.when} />
@@ -420,13 +420,64 @@ function ItemMeta({ item, children }: { item: Item; children?: ReactNode }) {
   )
 }
 
+/** A relation worth showing: `other` says nothing. */
+const specific = (line: MemoryDigest): line is MemoryDigest & { relation: NonNullable<MemoryDigest["relation"]> } => line.relation !== null && line.relation !== "other"
+
+/** Who a person is, from what the messages said, and the plans they are part of; a bare name says
+ * so in words. `onOpen` makes each plan a button (the list scrolls to it; the map opens it). */
+function PersonKnows({ line, plans, onOpen }: { line: MemoryDigest; plans: MemoryDigest[]; onOpen: (plan: MemoryDigest) => void }) {
+  const { t } = useI18n()
+  const phone = useLayout() === "phone"
+  const nothing = !line.about && !specific(line) && plans.length === 0
+  return (
+    <>
+      {line.about ? (
+        <p className={phone ? `text-[14px] ${muted}` : "hy-secondary"} data-testid="person-about">
+          <Text value={line.about} />
+        </p>
+      ) : null}
+      {nothing ? <p className={phone ? `text-[14px] ${muted}` : "hy-meta"}>{t("personUnknown")}</p> : null}
+      {plans.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="person-plans">
+          <span className={phone ? `text-[14px] ${muted}` : "hy-meta"}>{plans.length === 1 ? t("inPlansOne") : t("inPlans", { n: plans.length })}</span>
+          {plans.map((plan) => (
+            <button
+              key={plan.id}
+              type="button"
+              className="hy-btn hy-btn--ghost hy-btn--sm min-h-12 px-1.5 text-xs font-normal lg:min-h-6"
+              onClick={() => onOpen(plan)}
+            >
+              {plan.text ?? t("hidden")}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+/** The people a plan is shared with, as small chips. */
+function PlanPeople({ people }: { people: MemoryDigest[] }) {
+  const { t } = useI18n()
+  if (people.length === 0) return null
+  return (
+    <ul className="flex flex-wrap gap-1" aria-label={t("linkedPeople")} data-testid="plan-people">
+      {people.map((p) => (
+        <li key={p.id}>
+          <Pill>{p.text ?? t("hidden")}</Pill>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /** A badge's words on a phone: its colour on the text, no pill. */
 function Word({ tone, children }: { tone?: "info" | "warning" | "danger"; children: ReactNode }) {
   return <span className={`font-medium ${toneText[tone ?? "neutral"]}`}>{children}</span>
 }
 
 /** One item of the list: its title and meta, the note menu, and "Where this came from" to open. */
-function ItemRow({ item }: { item: Item }) {
+function ItemRow({ item, extra, domId }: { item: Item; extra?: ReactNode; domId?: string }) {
   const { t } = useI18n()
   const day = useDay()
   const [open, setOpen] = useState(false)
@@ -442,7 +493,7 @@ function ItemRow({ item }: { item: Item }) {
     // KokonutUI AI memory: a dense row, title and one meta line; where it came from opens in place
     // from the row's own button instead of taking a third line on every row.
     return (
-      <li className="flex items-start gap-1 py-2.5 pr-1.5 pl-4" data-testid={item.kind}>
+      <li id={domId} tabIndex={domId ? -1 : undefined} className="flex items-start gap-1 py-2.5 pr-1.5 pl-4" data-testid={item.kind}>
         <div className="min-w-0 flex-1 py-0.5">
           {/* The title and meta are the expander: one tap target instead of a chevron beside the ⋯
               menu. The button lies over them only, so the opened sources stay selectable below. */}
@@ -462,6 +513,7 @@ function ItemRow({ item }: { item: Item }) {
               onClick={() => setOpen(!open)}
             />
           </div>
+          {extra ? <div className="mt-1 flex flex-col gap-1">{extra}</div> : null}
           <AnimatePresence initial={false}>
             {open ? (
               <motion.div
@@ -481,7 +533,7 @@ function ItemRow({ item }: { item: Item }) {
       </li>
     )
   return (
-    <li className="hy-list__row flex-wrap items-start gap-x-3 gap-y-2" data-testid={item.kind}>
+    <li id={domId} tabIndex={domId ? -1 : undefined} className="hy-list__row flex-wrap items-start gap-x-3 gap-y-2" data-testid={item.kind}>
       <div className="hy-stack min-w-[11rem] flex-1 basis-0 gap-1.5">
         <p className="john-row__title">
           <Text value={itemTitle(item, t, day)} />
@@ -498,6 +550,7 @@ function ItemRow({ item }: { item: Item }) {
             {t("whereFrom")}
           </button>
         </ItemMeta>
+        {extra}
         {open ? origin : null}
       </div>
       {item.kind === "note" ? <NoteActions note={item.note} /> : null}
@@ -533,18 +586,44 @@ function sections(data: Memory, match: (text: string | null) => boolean, t: T) {
   return {
     about: data.notes.filter((n) => n.kind === "profile" && match(n.text)),
     remember: data.notes.filter((n) => n.kind !== "profile" && match(n.text)),
-    digest: data.digest.filter((d) => match(d.text) || match(d.with_whom)),
+    people: data.digest.filter((d) => d.kind === "person" && (match(d.text) || match(d.about))),
+    plans: data.digest.filter((d) => d.kind === "plan" && (match(d.text) || match(d.with_whom))),
+    noted: data.digest.filter((d) => d.kind !== "person" && d.kind !== "plan" && match(d.text)),
     facts: data.facts.filter((f) => match(f.value) || match(f.subject) || match(predicateLabel(t, f.predicate))),
     skills: data.skills.filter((s) => match(s.name) || match(skillName(s.name))),
   }
 }
 
 /** The List view: the text equivalent of the map, and where every note can be kept or forgotten. */
-function ListView(props: { data: Memory; match: (text: string | null) => boolean }) {
+function ListView(props: { data: Memory; match: (text: string | null) => boolean; now: number; searching: boolean }) {
   const { t, zone } = useI18n()
   const { data } = props
-  const { about, remember, digest, facts, skills } = sections(data, props.match, t)
+  const { about, remember, people, plans, noted, facts, skills } = sections(data, props.match, t)
   const capped = data.digest_total > data.digest.length
+  const byId = new Map(data.digest.map((d) => [d.id, d]))
+  const linkedOf = (line: MemoryDigest, kind: MemoryDigest["kind"]) => line.linked.flatMap((id) => byId.get(id) ?? []).filter((d) => d.kind === kind)
+  // Plans recorded in the last 30 days are the current ones; older plans wait behind a button, and a
+  // search opens them (a match in a closed list would look like no match).
+  const cutoff = props.now - 30 * 86_400_000
+  const recent = plans.filter((p) => new Date(p.recorded_at).getTime() >= cutoff)
+  const earlier = plans.filter((p) => new Date(p.recorded_at).getTime() < cutoff)
+  const [earlierOpen, setEarlierOpen] = useState(false)
+  const showEarlier = earlierOpen || props.searching
+  const earlierId = useId()
+  // Opening a person's plan scrolls to it and moves the focus there (it may need to be unfolded first).
+  const [goTo, setGoTo] = useState<string | null>(null)
+  useEffect(() => {
+    if (goTo === null) return
+    const row = document.getElementById(`plan-${goTo}`)
+    row?.scrollIntoView?.({ block: "center" })
+    row?.focus()
+    setGoTo(null)
+  }, [goTo, showEarlier])
+  const openPlan = (plan: MemoryDigest) => {
+    if (earlier.some((p) => p.id === plan.id)) setEarlierOpen(true)
+    setGoTo(plan.id)
+  }
+  const planRow = (p: MemoryDigest) => <ItemRow key={p.id} domId={`plan-${p.id}`} item={{ kind: "digest", line: p }} extra={<PlanPeople people={linkedOf(p, "person")} />} />
   return (
     <>
       {about.length > 0 ? (
@@ -565,14 +644,51 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
           </ul>
         </Panel>
       ) : null}
-      {digest.length > 0 ? (
-        <Panel
-          id="mem-digest"
-          title={t("peopleAndPlans")}
-          hint={capped ? t("digestShown", { shown: data.digest.length, total: data.digest_total }) : t("peopleAndPlansHint")}
-        >
+      {people.length > 0 ? (
+        <Panel id="mem-people" title={t("peoplePanel")} count={people.length} hint={capped ? t("digestShown", { shown: data.digest.length, total: data.digest_total }) : t("peoplePanelHint")}>
           <ul className="hy-list">
-            {digest.map((d) => (
+            {people.map((p) => (
+              <ItemRow key={p.id} item={{ kind: "digest", line: p }} extra={<PersonKnows line={p} plans={linkedOf(p, "plan")} onOpen={openPlan} />} />
+            ))}
+          </ul>
+        </Panel>
+      ) : null}
+      {plans.length > 0 ? (
+        <Panel id="mem-plans" title={t("plansPanel")} count={plans.length} hint={t("plansPanelHint")}>
+          {recent.length > 0 ? (
+            <>
+              <p className="john-subhead px-4 pt-2">{t("plansRecent")}</p>
+              <ul className="hy-list">{recent.map(planRow)}</ul>
+            </>
+          ) : null}
+          {earlier.length > 0 ? (
+            <>
+              {props.searching ? <p className="john-subhead px-4 pt-2">{t("plansEarlier")}</p> : null}
+              {props.searching ? null : (
+                <button
+                  type="button"
+                  className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-4 text-left font-normal lg:min-h-9"
+                  aria-expanded={showEarlier}
+                  aria-controls={showEarlier ? earlierId : undefined}
+                  onClick={() => setEarlierOpen(!earlierOpen)}
+                >
+                  <ChevronRight aria-hidden="true" className={`size-4 ${showEarlier ? "rotate-90" : ""}`} />
+                  {showEarlier ? t("hideEarlier") : t("showEarlierPlans", { n: earlier.length })}
+                </button>
+              )}
+              {showEarlier ? (
+                <ul id={earlierId} className="hy-list">
+                  {earlier.map(planRow)}
+                </ul>
+              ) : null}
+            </>
+          ) : null}
+        </Panel>
+      ) : null}
+      {noted.length > 0 ? (
+        <Panel id="mem-noted" title={t("otherNoted")} count={noted.length}>
+          <ul className="hy-list">
+            {noted.map((d) => (
               <ItemRow key={d.id} item={{ kind: "digest", line: d }} />
             ))}
           </ul>
@@ -610,12 +726,10 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
   )
 }
 
-const itemOf = (node: MapNode): Item | null =>
-  node.note ? { kind: "note", note: node.note } : node.digest ? { kind: "digest", line: node.digest } : node.fact ? { kind: "fact", fact: node.fact } : null
-
-/** What the map's selected point is: its sources, its dates and, for a note, Keep and Forget. */
+/** What the map's selected node is: the person or plan, who or what it links to (each one press
+ * away), and where it came from. */
 function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data: Memory; linked: MapNode[]; onPick: (id: string) => void }) {
-  const { t, zone } = useI18n()
+  const { t } = useI18n()
   const day = useDay()
   // A pick from this rail replaces the button that was pressed: the focus moves to what it opened,
   // not to the page body.
@@ -629,51 +743,28 @@ function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data
     if (moveFocus.current && pane.current) pane.current.focus()
     moveFocus.current = false
   }, [node?.id])
-  // Nothing picked yet: the panel is never empty, it shows the counts and the newest notes.
-  if (node === null) return <MemorySummary data={data} onPick={pick} />
-  const found = itemOf(node)
-  // A note acted on since the map was drawn: show its current state.
-  const item: Item | null = found?.kind === "note" ? { kind: "note", note: data.notes.find((n) => n.id === found.note.id) ?? found.note } : found
-  const group =
-    item?.kind === "note"
-      ? item.note.kind === "profile"
-        ? t("aboutYou")
-        : t("thingsToRemember")
-      : item?.kind === "digest"
-        ? t("peopleAndPlans")
-        : item?.kind === "fact"
-          ? t("factsJohnKeeps")
-          : node.kind === "skill"
-            ? t("sumSkills")
-            : null
+  // Nothing picked yet: the panel is never empty, it shows the counts.
+  if (node === null) return <MemorySummary data={data} map />
+  const item: Item = { kind: "digest", line: node.digest }
   return (
     <section ref={pane} tabIndex={-1} className="jc-pane hy-stack gap-4 john-sheet-in" aria-label={node.label} data-testid="memory-node">
       <div className="hy-stack gap-2">
-        {group ? <p className="john-subhead">{group}</p> : null}
+        <p className="john-subhead">{node.kind === "person" ? t("peoplePanel") : t("plansPanel")}</p>
         <p className="john-detail-title">
-          <Text value={item ? itemTitle(item, t, day) : node.label} />
+          <Text value={itemTitle(item, t, day)} />
         </p>
       </div>
-      {item ? (
-        <>
-          <ItemMeta item={item} />
-          <div className="hy-stack gap-2">
-            <p className="john-subhead">{t("whereFrom")}</p>
-            <Origins sources={sourcesOf(item)} owner={ownerSaid(item)} />
-          </div>
-          <ItemFacts item={item} />
-          {item.kind === "note" ? <NoteActions note={item.note} labelled /> : null}
-        </>
-      ) : node.kind === "skill" ? (
-        <dl className="hy-kv">
-          <dt>{t("status")}</dt>
-          <dd>{node.on ? t("skillOn") : t("skillOff")}</dd>
-          <dt>{t("tlLearned")}</dt>
-          <dd className="hy-num">{node.learnedAt ? formatInstant(node.learnedAt, zone) : "—"}</dd>
-        </dl>
-      ) : (
-        <div className="hy-stack gap-2">
-          <p className="hy-secondary">{t("mapTargetNode", { label: node.label, n: node.count ?? 0 })}</p>
+      <ItemMeta item={item} />
+      {node.digest.about ? (
+        <p className="hy-secondary">
+          <Text value={node.digest.about} />
+        </p>
+      ) : node.kind === "person" && !specific(node.digest) && linked.length === 0 ? (
+        <p className="hy-meta">{t("personUnknown")}</p>
+      ) : null}
+      {linked.length > 0 ? (
+        <div className="hy-stack gap-1">
+          <p className="john-subhead">{t("mapLinkedTo")}</p>
           <ul className="hy-stack gap-1" data-testid="node-links">
             {linked.map((n) => (
               <li key={n.id}>
@@ -686,16 +777,21 @@ function NodeDetail({ node, data, linked, onPick }: { node: MapNode | null; data
             ))}
           </ul>
         </div>
-      )}
+      ) : null}
+      <div className="hy-stack gap-2">
+        <p className="john-subhead">{t("whereFrom")}</p>
+        <Origins sources={sourcesOf(item)} owner={false} />
+      </div>
+      <ItemFacts item={item} />
     </section>
   )
 }
 
 /**
  * What John keeps, in counts that add up: notes split by the one stored bit (kept by you or managed
- * by John), then chat lines, facts and skills. Beside the map it also lists the newest notes.
+ * by John), then chat lines, facts and skills. Beside the map it also says how to use the keys.
  */
-function MemorySummary({ data, onPick }: { data: Memory; onPick?: (id: string) => void }) {
+function MemorySummary({ data, map = false }: { data: Memory; map?: boolean }) {
   const { t } = useI18n()
   const kept = data.notes.filter((n) => n.source === "owner").length
   return (
@@ -715,25 +811,7 @@ function MemorySummary({ data, onPick }: { data: Memory; onPick?: (id: string) =
         <dt>{t("sumSkills")}</dt>
         <dd className="hy-num">{data.skills.length}</dd>
       </dl>
-      {onPick ? (
-        <>
-          <p className="john-subhead" id="memory-newest">
-            {t("mapNewest")}
-          </p>
-          <ul className="hy-stack gap-1" aria-labelledby="memory-newest">
-            {newestNotes(data.notes).map((n) => (
-              <li key={n.id}>
-                <button type="button" className="hy-btn hy-btn--ghost min-h-12 w-full justify-start px-2 text-left font-normal lg:min-h-9" onClick={() => onPick(`note-${n.id}`)}>
-                  <span className="truncate">
-                    <Text value={n.text} />
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-          <p className="hy-meta">{t("mapKeys")}</p>
-        </>
-      ) : null}
+      {map ? <p className="hy-meta">{t("mapKeys")}</p> : null}
     </section>
   )
 }
@@ -744,16 +822,16 @@ function MemoryBody({ data: all }: { data: Memory }) {
   const { t } = useI18n()
   // Calendar facts are Today's: here they would flood "Facts John keeps".
   const data = useMemo(() => ({ ...all, facts: all.facts.filter((f) => !f.predicate.startsWith("calendar.")) }), [all])
-  const day = useDay()
   const layout = useLayout()
   const inspector = useHasInspector()
   const now = useNow(60_000).getTime()
   // The list answers "what does John know?" fastest; the map is there for browsing the links.
   const [view, setView] = useState<View>("list")
   const [picked, setPicked] = useState<string | null>(null)
-  const { nodes, edges } = useMemo(() => layoutMemory(data, t, day), [data, t, day])
+  const { nodes, edges } = useMemo(() => layoutMemory(data, t), [data, t])
   const pickedNode = nodes.find((n) => n.id === picked) ?? null
-  const linked = edges.filter((e) => e.to === picked).flatMap((e) => nodes.filter((n) => n.id === e.from))
+  // The other end of every line this node has, whichever end it is.
+  const linked = edges.flatMap((e) => (e.from === picked ? [e.to] : e.to === picked ? [e.from] : [])).flatMap((id) => nodes.filter((n) => n.id === id))
   const [query, setQuery] = useState("")
   const needle = query.trim().toLowerCase()
   const match = (text: string | null) => needle === "" || (text ?? "").toLowerCase().includes(needle)
@@ -807,7 +885,7 @@ function MemoryBody({ data: all }: { data: Memory }) {
             <MemoryTimeline data={data} now={now} needle={needle} narrow />
           </div>
         ) : (
-          <ListView data={data} match={match} />
+          <ListView data={data} match={match} now={now} searching={needle !== ""} />
         )}
         {waiting}
       </Page>
@@ -861,26 +939,14 @@ function MemoryBody({ data: all }: { data: Memory }) {
         </EmptyState>
       ) : null}
 
-      {shown === "list" ? <ListView data={data} match={match} /> : null}
+      {shown === "list" ? <ListView data={data} match={match} now={now} searching={needle !== ""} /> : null}
       {shown === "map" ? (
         <div className="hy-stack gap-2">
-          <MemoryMap data={data} needle={needle} selected={picked} onSelect={(node) => setPicked(node.id)} day={day} />
+          <MemoryMap data={data} needle={needle} selected={picked} onSelect={(node) => setPicked(node.id)} />
           <div className="jc-map-legend">
-            <span>
-              <i style={{ background: "var(--ink)" }} aria-hidden="true" />
-              {t("kept")}
-            </span>
-            <span>
-              <i aria-hidden="true" />
-              {t("notKept")}
-            </span>
             <span>
               <span className="inline-block h-px w-5 bg-[var(--line-strong)]" aria-hidden="true" />
               {t("mapLink")}
-            </span>
-            <span>
-              <span className="inline-block w-5 border-t-[1.5px] border-dashed border-[var(--line-strong)]" aria-hidden="true" />
-              {t("mapGroup")}
             </span>
           </div>
           {inspector ? <InspectorSlot>{detail}</InspectorSlot> : <div className="hy-glass hy-glass--card">{detail}</div>}

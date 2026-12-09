@@ -88,6 +88,7 @@ class DigestItemOut(BaseModel):
     relation: Relation | None = None
     when: str | None = Field(default=None, max_length=80)
     with_whom: str | None = Field(default=None, max_length=80)
+    about: str | None = Field(default=None, max_length=80)
     messages: list[int] = Field(min_length=1, max_length=MAX_MESSAGES_CITED)
 
 
@@ -212,6 +213,10 @@ def _checked(extraction: DigestExtraction, messages: Sequence[TriageMessage]) ->
                     with_whom=None
                     if item.with_whom is None
                     else flatten(item.with_whom).strip() or None,
+                    # A role is a fact about a person; on any other kind it is stray text.
+                    about=None
+                    if item.about is None or item.kind is not DigestKind.PERSON
+                    else flatten(item.about).strip() or None,
                 ),
                 tuple(messages[n - 1].event.event_id for n in numbers),
                 from_owner,
