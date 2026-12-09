@@ -120,6 +120,16 @@ export const turnTerminal: Turn = {
   reply: { at: "2026-11-23T21:00:06Z", text: "The gym is on Tuesdays and Thursdays.", citations: [] },
 }
 
+/** The page "Show earlier" loads in the demo: one older turn, and nothing before it. */
+export const turnEarlier: Turn = {
+  ...turnAnswered,
+  turn_id: "turn_210",
+  interface: "app",
+  asked_at: "2026-11-22T19:00:00Z",
+  question: "When does the gym open on Sundays?",
+  reply: { at: "2026-11-22T19:00:05Z", text: "The gym opens at 09:00 on Sundays.", citations: [] },
+}
+
 export const turnsPage: TurnsPage = {
   schema: 1,
   turns: [turnTelegram, turnTerminal, turnAnswered],
