@@ -164,7 +164,7 @@ export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDeci
       }
     })
   const phone = readDevice() !== null
-  // Yes is never a silent grey: without the whole code it says what is missing, and sends nothing.
+  // Yes is off until the whole code is typed, and the hint under it always says what is missing.
   const missing = live === null ? t("codeGetFirst") : typed.length < 6 ? t("codeNeedAll") : null
   const yes = () => void approveIt()
   return (
@@ -216,7 +216,7 @@ export function ApprovalCard({ actionId, onDecided }: { actionId: string; onDeci
               typed={typed}
               onTyped={(value) => {
                 setTyped(value)
-                        setProblem(null)
+                setProblem(null)
               }}
               onGet={() => void getCode()}
               disabled={false}
