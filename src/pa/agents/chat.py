@@ -759,7 +759,9 @@ class ChatAgent:
             # agenda, tasks, chat, a tool result, an effect line) sends a short pointer instead
             # of the free text. The stored text is whole, for the session to show. A one-use
             # code is not hidden: it goes to the owner as its own message.
-            send_text = fallback("minimal", language)
+            # Sent as plain text (no `format`), so the catalogue's backticks would show as
+            # characters in Telegram: the Markdown reader drops them.
+            send_text = markdown_to_styled(fallback("minimal", language)).text
         return ChatResult(
             text=text,
             cited=state.cited(),
