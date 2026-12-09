@@ -430,7 +430,7 @@ export const en = {
   getNewCode: "Get a new code",
   codeShown: "Your code:",
   codeWhy: "So nobody else can approve for you.",
-  codeGetFirst: "Get a code first, then type it here.",
+  codeGetFirst: "Tap Get a code first.",
   details: "Details",
   codeIs: "Code: {code}",
   codeTypeIt: "Type the code",

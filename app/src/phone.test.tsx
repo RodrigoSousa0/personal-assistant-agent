@@ -136,6 +136,17 @@ describe("idea 12: the phone's own copy of what it approved", () => {
     expect(await screen.findByTestId("action-fingerprint")).toBeInTheDocument()
     expect(screen.queryByTestId("witness")).toBeNull()
   })
+
+  test("the change code sits in a closed Details fold on the phone too", async () => {
+    setViewport(390)
+    mockApi({ "/tasks/obl_trip01": ok(detailWith(HASH)) })
+    renderApp("#/tasks/obl_trip01")
+    const print = await screen.findByTestId("action-fingerprint")
+    const fold = print.closest("details")
+    expect(fold).not.toBeNull()
+    expect(fold?.open).toBe(false)
+    expect(fold?.querySelector("summary")).toHaveTextContent("Details")
+  })
 })
 
 describe("idea 13: John lives at home", () => {

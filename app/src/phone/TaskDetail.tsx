@@ -89,9 +89,11 @@ function ActionLine({ entry }: { entry: Action }) {
         </time>
       </span>
       {entry.hash ? (
-        <span className={`text-[12px] ${muted}`} data-testid="action-fingerprint">
-          {t("fingerprint", { code: fingerprint(entry.hash) })}
-        </span>
+        // Only for matching against the approval card, so it is folded away as on the desktop.
+        <details className={`text-[12px] ${muted}`}>
+          <summary className="cursor-pointer">{t("details")}</summary>
+          <span data-testid="action-fingerprint">{t("fingerprint", { code: fingerprint(entry.hash) })}</span>
+        </details>
       ) : null}
       {witness ? (
         <span className={`text-[14px] font-medium ${toneText[witness.state === "match" ? "positive" : "danger"]}`} data-testid="witness">

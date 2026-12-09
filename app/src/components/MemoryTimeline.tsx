@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react"
 import type { Memory } from "@/api/types"
 import { useI18n, type Key } from "@/i18n"
 import { valueText } from "@/lib/format"
@@ -32,7 +33,11 @@ const LANES: { lane: Lane; key: Key }[] = [
 ]
 
 // A phone draws a narrower picture at its own size, so labels stay 12px and nothing scrolls sideways.
+// The wide drawing takes its box's width (viewBox units = pixels, so text stays 12px and today's line
+// stays in view beside the inspector); below the floor it scrolls rather than squash the labels.
 const WIDE = { W: 760, LEFT: 210, LABEL: 30 }
+const FLOOR = 560
+const PAD = 16
 const NARROW = { W: 360, LEFT: 128, LABEL: 15 }
 const RIGHT = 24
 const ROW = 26
@@ -48,7 +53,17 @@ const time = (value: string | null) => {
 
 export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Memory; now: number; needle: string; narrow?: boolean }) {
   const { t, zone } = useI18n()
-  const { W, LEFT, LABEL } = narrow ? NARROW : WIDE
+  const box = useRef<HTMLElement>(null)
+  const [fit, setFit] = useState<number | null>(null)
+  useEffect(() => {
+    const el = box.current
+    if (narrow || !el || typeof ResizeObserver === "undefined") return
+    const watch = new ResizeObserver(() => setFit(Math.max(FLOOR, Math.round(el.clientWidth - 2 * PAD))))
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [narrow])
+  const { LEFT, LABEL } = narrow ? NARROW : WIDE
+  const W = narrow ? NARROW.W : (fit ?? WIDE.W)
   const match = (text: string) => needle === "" || text.toLowerCase().includes(needle)
   const all: Row[] = [
     ...data.notes.map((note) => ({
@@ -118,8 +133,8 @@ export function MemoryTimeline({ data, now, needle, narrow = false }: { data: Me
 
   let y = TOP - GAP
   return (
-    <figure className="jc-tl m-0" data-testid="memory-timeline">
-      <svg viewBox={`0 0 ${W} ${height}`} role="img" aria-label={t("tlSummary")}>
+    <figure ref={box} className="jc-tl m-0" data-testid="memory-timeline">
+      <svg viewBox={`0 0 ${W} ${height}`} style={narrow ? undefined : { minWidth: W }} role="img" aria-label={t("tlSummary")}>
         {ticks.map((tick, i) => (
           <g key={i} aria-hidden="true">
             <line x1={x(tick)} x2={x(tick)} y1={TOP - 12} y2={height - 8} className="jc-tl__axis" strokeDasharray="2 4" />

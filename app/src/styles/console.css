@@ -2283,11 +2283,6 @@
     height: auto;
   }
 
-  /* The wide timeline's text is set in viewBox units: below 760px it would shrink under 12px. */
-  .jc-tl svg[viewBox^="0 0 760 "] {
-    min-width: 760px;
-  }
-
   .jc-tl__axis {
     stroke: var(--line-strong);
     stroke-opacity: 0.5;

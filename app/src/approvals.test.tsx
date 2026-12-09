@@ -255,8 +255,8 @@ describe("held changes", () => {
     const yes = within(held).getByRole("button", { name: "Yes" })
     // AUDIT6 B6: Yes is off, with the reason in words, until a code is typed.
     expect(yes).toBeDisabled()
-    expect(within(held).getByText("Get a code first, then type it here.")).toBeInTheDocument()
-    expect(within(held).getByText("Get a code first, then type it here.")).not.toHaveClass("text-warning")
+    expect(within(held).getByText("Tap Get a code first.")).toBeInTheDocument()
+    expect(within(held).getByText("Tap Get a code first.")).not.toHaveClass("text-warning")
     fireEvent.click(yes)
     expect(posts(calls)).toEqual([])
     fireEvent.click(within(held).getByRole("button", { name: "Get a code" }))
