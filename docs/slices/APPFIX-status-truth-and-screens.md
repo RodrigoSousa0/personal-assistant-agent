@@ -112,6 +112,20 @@ suggested tasks, duplicate suggestions), the Memory screen (MEMUI), the Leho rea
 
 ## Implementer report
 
+Branch `slice/appfix-status-truth`. Acceptance item -> test:
+
+1. Telegram from poll, no keyring: `tests/integration/test_appfix_status_truth.py::test_a_recent_poll_with_no_keyring_reads_as_telegram_paired`, `::test_no_poll_file_and_no_username_reads_as_telegram_not_set_up`.
+2. Claude key: `::test_the_claude_key_loaded_in_process_reads_as_working`, `::test_an_unknown_claude_key_is_neutral_and_never_a_raw_code` (also asserts the `notes` entry), `::test_no_stored_claude_key_is_still_a_problem`; app: `app/src/appfix.test.tsx` "Status never prints a code" and "Status notes" (neutral "Not checked here" row).
+3. Setup: `test_setup_*` in the same Python file (WhatsApp linked, Telegram from a recent poll, old poll ignored, neither offered); app: "Setup follows the same truth" in `appfix.test.tsx`.
+4. Chat chips: "Chat sources" in `appfix.test.tsx`.
+5. More links: "More" in `appfix.test.tsx`.
+6. Devices: "Devices" in `appfix.test.tsx`.
+7. Browser host: "the Browser site form" in `appfix.test.tsx`.
+8. Bridge: `tests/contract/test_neonize_bridge.py::test_a_client_that_answers_with_an_awaitable_reads_as_it_is` (`error::RuntimeWarning`) and `::test_a_client_whose_is_connected_is_an_async_method_reads_as_it_is`.
+9. Header wording: "What John did" in `appfix.test.tsx`, `polish.test.tsx`.
+
+Notes: the app status JSON gains a `notes` list (app only; `john status --json` unchanged). `more.test.tsx` "shown as written" test replaced by the no-raw-code behaviour. Static files not rebuilt, so the four `tests/unit/test_app_build.py` source-hash tests fail until the orchestrator rebuilds. neonize is not installed here, so the real `is_connected` shape was not inspected; the code handles property-awaitable and method forms.
+
 ## Review
 
 ## Integration (orchestrator)

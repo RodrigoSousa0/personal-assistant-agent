@@ -1735,3 +1735,14 @@ def test_the_pair_command_hands_the_qr_callback_to_the_pairing(
     assert seen["render_qr"] is mine
     assert run_whatsapp_pair_command(tmp_path, other.append, timeout_s=240, linger_s=0) == 0
     assert seen["render_qr"] is bridge_module.render_qr_to_terminal  # the default is kept
+
+
+@pytest.mark.anyio
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+async def test_a_client_whose_is_connected_is_an_async_method_reads_as_it_is() -> None:
+    from pa.connectors.neonize_bridge import ReadOnlyClient
+
+    async def down() -> bool:
+        return False
+
+    assert not await ReadOnlyClient(SimpleNamespace(is_connected=down)).is_connected()

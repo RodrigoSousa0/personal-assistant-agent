@@ -1093,6 +1093,8 @@ class ReadOnlyClient:
         """neonize's async client answers with an awaitable (its Go call runs on a worker thread),
         which is always truthy if read as a bool; await it when it is one."""
         value = self._client.is_connected
+        if callable(value):  # a method in some releases, a property in others
+            value = value()
         if inspect.isawaitable(value):
             value = await value
         return bool(value)
