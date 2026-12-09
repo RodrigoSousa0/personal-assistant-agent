@@ -158,7 +158,15 @@ const phaseSays = ["phaseSaysNoticed", "phaseSaysRemembered", "phaseSaysPrepared
 const rowStage = ["rowStageNoticed", "rowStageRemembered", "rowStagePrepared", "rowStageActed", "rowStageVerified"] as const
 
 /** `proposed`: a suggestion the owner has not accepted yet, so its row says "Noticed", not "Tracking". */
-export function FollowThrough({ on, full = false, proposed = false }: { on: boolean[]; full?: boolean; proposed?: boolean }) {
+// A task that is closed, cancelled or only suggested says so instead of its furthest stage, so a
+// finished task never reads "John is keeping track of this".
+const stateSays: Partial<Record<string, "phaseSaysClosed" | "phaseSaysCancelled" | "phaseSaysProposed">> = {
+  closed: "phaseSaysClosed",
+  cancelled: "phaseSaysCancelled",
+  proposed: "phaseSaysProposed",
+}
+
+export function FollowThrough({ on, full = false, proposed = false, state }: { on: boolean[]; full?: boolean; proposed?: boolean; state?: string }) {
   const { t } = useI18n()
   const last = on.lastIndexOf(true)
   const names = phaseKeys.filter((_, i) => on[i]).map((k) => t(k))
@@ -187,7 +195,7 @@ export function FollowThrough({ on, full = false, proposed = false }: { on: bool
     <div className="flex items-center gap-3" data-testid="follow-through">
       {line}
       <p className="jc-ft__caption" aria-hidden="true">
-        {t(phaseSays[last] ?? "phaseNone")}
+        {t((state ? stateSays[state] : undefined) ?? phaseSays[last] ?? "phaseNone")}
       </p>
     </div>
   )

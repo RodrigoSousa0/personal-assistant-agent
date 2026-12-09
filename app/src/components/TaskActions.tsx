@@ -29,9 +29,9 @@ function SnoozeMenu({ id, disabled }: { id: string; disabled: boolean }) {
     setOther(false)
     setWords("")
   }
-  const pick = (text: string) => {
+  const pick = (text: string, success = t("toastSnoozed")) => {
     close()
-    void actions.run(text)
+    void actions.run(text, undefined, { success })
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -71,10 +71,10 @@ function SnoozeMenu({ id, disabled }: { id: string; disabled: boolean }) {
       {open ? (
         <span className="jc-popover hy-stack gap-2">
           <span id={menuId} role="group" aria-label={t("snoozeFor")} className="hy-row gap-2">
-            <button type="button" className={chip} onClick={() => pick(command.snooze(id, "3h"))}>
+            <button type="button" className={chip} onClick={() => pick(command.snooze(id, "3h"), t("toastSnoozed3h"))}>
               {t("snooze3h")}
             </button>
-            <button type="button" className={chip} onClick={() => pick(command.snooze(id, "tomorrow"))}>
+            <button type="button" className={chip} onClick={() => pick(command.snooze(id, "tomorrow"), t("toastSnoozedTomorrow"))}>
               {t("snoozeTomorrow")}
             </button>
             <button type="button" className={chip} aria-pressed={other} onClick={() => setOther(!other)}>
@@ -131,7 +131,7 @@ export function TaskActions(props: {
   // A dead control is not drawn: until the route answers, the detail says so once in words.
   if (actions.waiting) return props.hint ? <Waiting feature="commands" handle={props.task.handle} /> : null
   const disabled = !actions.enabled || actions.busy
-  const send = (text: string) => void actions.run(text)
+  const send = (text: string, success: string) => void actions.run(text, undefined, { success })
   const id = props.task.id
   // A phone draws the kit's full-width pills (src/phone/ui); a computer keeps the console's buttons.
   const button = phone ? kit.secondary : desk
@@ -141,16 +141,16 @@ export function TaskActions(props: {
       <div className={phone ? "flex gap-2 [&>*]:flex-1" : "hy-row gap-2"}>
         {props.task.state === "proposed" ? (
           <>
-            <button type="button" className={first} disabled={disabled} onClick={() => send(command.accept(id))}>
+            <button type="button" className={first} disabled={disabled} onClick={() => send(command.accept(id), t("toastTracked"))}>
               {t("accept")}
             </button>
-            <button type="button" className={button} disabled={disabled} onClick={() => send(command.dismiss(id))}>
+            <button type="button" className={button} disabled={disabled} onClick={() => send(command.dismiss(id), t("toastDismissed"))}>
               {t("dismiss")}
             </button>
           </>
         ) : (
           <>
-            <button type="button" className={first} disabled={disabled} onClick={() => send(command.done(id))}>
+            <button type="button" className={first} disabled={disabled} onClick={() => send(command.done(id), t("toastDone"))}>
               {t("done")}
             </button>
             <SnoozeMenu id={id} disabled={disabled} />

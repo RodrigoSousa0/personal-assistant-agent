@@ -21,6 +21,17 @@ export const reasonKeys: Record<string, Key> = {
   created: "reasonCreated",
   linked: "reasonLinked",
   owner_done: "reasonOwnerDone",
+  owner_completed: "reasonOwnerDone",
+  owner_accepted: "reasonOwnerAccepted",
+  owner_dismissed: "reasonOwnerDismissed",
+  owner_waiting: "reasonOwnerWaiting",
+  owner_resumed: "reasonOwnerResumed",
+  owner_rescheduled: "reasonOwnerRescheduled",
+  owner_renamed: "reasonOwnerRenamed",
+  receipt_verified: "reasonReceiptVerified",
+  "receipt verified": "reasonReceiptVerified",
+  source_retracted: "reasonSourceRetracted",
+  cancelled: "reasonCancelled",
   snoozed: "reasonSnoozed",
 }
 
@@ -184,9 +195,13 @@ export function storyParts(detail: Detail) {
   ]
   const reminders = story.filter((e): e is Extract<Entry, { kind: "reminder" }> => e.kind === "reminder")
   const provenAt = (i: number): string | null => {
+    // A confirmed action and its checked receipt prove their own stations, even when an earlier
+    // station is still open (a notice John sent before anything was prepared): "Not proven yet"
+    // over a "Done and checked" entry would contradict itself.
+    if (i === 3) return actions.find((a) => a.outcome === "confirmed")?.at ?? null
+    if (i === 4) return checked[0]?.at ?? null
     if (!lit[i]) return null
     if (i === 0 && detail.why.first_seen) return detail.why.first_seen
-    if (i === 3) return actions.find((a) => a.outcome === "confirmed")?.at ?? null
     return buckets[i]?.[0]?.at ?? null
   }
 
@@ -320,7 +335,7 @@ function Body({ detail }: { detail: Detail }) {
           </p>
         ) : null}
         {/* The signature: how far John has followed this task through, in one sentence and five dots. */}
-        <FollowThrough on={phasesOn(detail)} full />
+        <FollowThrough on={phasesOn(detail)} full state={why.state} />
       </header>
 
       {why.next_step !== "" ? (

@@ -16,7 +16,7 @@ describe("Tasks groups", () => {
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
     // Decisions are made on Today only: Tasks has no approval group and no "Open in Today".
-    expect(headings()).toEqual(["Suggested", "Due today", "Later", "No date"])
+    expect(headings()).toEqual(["Suggested", "Due today", "Coming up", "No date"])
     expect(screen.queryByText("Approve moving 'Team sync' to 15:00")).toBeNull()
     expect(within(group("proposed")).getByText("Christmas trip to Lisbon")).toBeInTheDocument()
     expect(within(group("due_today")).getByText("Pay the electricity bill")).toBeInTheDocument()
@@ -88,7 +88,7 @@ describe("Tasks groups", () => {
     fireEvent.click(chips[1] as HTMLElement)
     expect(headings()).toEqual(["Due today"])
     fireEvent.click(chips[2] as HTMLElement)
-    expect(headings()).toEqual(["Later"])
+    expect(headings()).toEqual(["Coming up"])
     fireEvent.click(chips[0] as HTMLElement)
     expect(headings()).toHaveLength(4)
   })
@@ -155,7 +155,7 @@ describe("rows explain themselves (AUDIT6)", () => {
 })
 
 describe("one word, one meaning (AUDIT6)", () => {
-  test("the filter is Upcoming, so Later names only the row's button and the Later group", async () => {
+  test("the filter is Upcoming, so Later names only the row's button (the group is Coming up)", async () => {
     mockApi(withFeatures(["chat", "commands"]))
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")

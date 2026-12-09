@@ -683,7 +683,7 @@ function ListView(props: { data: Memory; match: (text: string | null) => boolean
                   onClick={() => setEarlierOpen(!earlierOpen)}
                 >
                   <ChevronRight aria-hidden="true" className={`size-4 ${showEarlier ? "rotate-90" : ""}`} />
-                  {showEarlier ? t("hideEarlier") : t("showEarlierPlans", { n: earlier.length })}
+                  {showEarlier ? t("hideEarlier") : (earlier.length === 1 ? t("showEarlierPlanOne") : t("showEarlierPlans", { n: earlier.length }))}
                 </button>
               )}
               {showEarlier ? (

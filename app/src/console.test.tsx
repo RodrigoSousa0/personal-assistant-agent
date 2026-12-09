@@ -254,7 +254,7 @@ describe("the people and plans lists", () => {
     const plans = await screen.findByRole("region", { name: /^Plans/ })
     expect(within(plans).getByText("Ward party")).toBeInTheDocument()
     expect(within(plans).queryByText("Old picnic")).toBeNull()
-    const show = within(plans).getByRole("button", { name: "Show 1 plans noted earlier" })
+    const show = within(plans).getByRole("button", { name: "Show 1 plan noted earlier" })
     expect(show).toHaveAttribute("aria-expanded", "false")
     fireEvent.click(show)
     expect(within(plans).getByText("Old picnic")).toBeInTheDocument()

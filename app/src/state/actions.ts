@@ -12,6 +12,10 @@ import { useToasts } from "./toasts"
 export interface RunOptions {
   /** The caller shows the answer itself (inline reply or card): no toast for it. Failures still toast. */
   quiet?: boolean
+  /** What the toast says when the command ran, in the app's words: the router's own reply is
+   * Telegram's line (an emoji and a task handle), which is not for the app. A refusal still shows
+   * the router's sentence. */
+  success?: string
 }
 
 export interface Actions {
@@ -53,7 +57,7 @@ export function useActions(): Actions {
           // no toast: the caller renders it
         } else if (answer.kind === "command") {
           // A replayed command has no reply text (the server keeps none): say it plainly.
-          const line = answer.reply ?? (answer.executed ? t("doneLine") : t("couldNotLine"))
+          const line = (answer.executed ? options.success : undefined) ?? answer.reply ?? (answer.executed ? t("doneLine") : t("couldNotLine"))
           toasts.push({ text: line, tone: answer.executed ? "default" : "danger" })
         } else if (answer.kind === "held") {
           toasts.push({ text: answer.reply ?? t("heldLine") })

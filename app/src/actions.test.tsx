@@ -32,12 +32,15 @@ describe("with the commands route waiting", () => {
 })
 
 describe("with the commands route on", () => {
-  test("Done sends one POST with the exact body and shows the reply as text", async () => {
-    const { calls } = mockApi({ ...COMMANDS, "POST /chat/messages": ok(answers.command) })
+  test("Done sends one POST with the exact body and says what happened in plain words", async () => {
+    // The real reply is Telegram's line ("✅ Done #a81d40"): an emoji and a handle are not for the app.
+    const raw = { ...answers.command, reply: "\u2705 Done #a81d40" }
+    const { calls } = mockApi({ ...COMMANDS, "POST /chat/messages": ok(raw) })
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
     fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
-    expect(await screen.findByText("Done: Pay the electricity bill.")).toBeInTheDocument()
+    expect(await screen.findByText("Marked as done.")).toBeInTheDocument()
+    expect(screen.queryByText(/#a81d40/)).toBeNull()
     const sent = posts(calls)
     expect(sent).toHaveLength(1)
     expect(sent[0]?.path).toBe("/chat/messages")
@@ -63,6 +66,19 @@ describe("with the commands route on", () => {
       "/snooze obl_bill01 in 3h",
       "/snooze obl_bill01 tomorrow 09:00",
     ])
+  })
+
+  test("Track this, Not needed and Later each say what happened in plain words", async () => {
+    const raw = { ...answers.command, reply: "\u23f0 Snoozed until 2026-12-10 09:00 #a81d40" }
+    mockApi({ ...COMMANDS, "POST /chat/messages": ok(raw) })
+    renderApp("#/tasks")
+    await screen.findByText("Pay the electricity bill")
+    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Later" }))
+    fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Tomorrow morning" }))
+    expect(await screen.findByText("Snoozed until tomorrow morning.")).toBeInTheDocument()
+    fireEvent.click(within(rowOf("Christmas trip to Lisbon")).getByRole("button", { name: "Track this" }))
+    expect(await screen.findByText("John is tracking this now.")).toBeInTheDocument()
+    expect(screen.queryByText(/#a81d40/)).toBeNull()
   })
 
   test("the snooze popover closes on a press outside it, and sends nothing", async () => {
@@ -119,12 +135,12 @@ describe("with the commands route on", () => {
     expect(screen.queryByText("Done.")).toBeNull()
   })
 
-  test("a replayed command with no reply text shows its own 'Done.' line", async () => {
+  test("a replayed command with no reply text still says what happened", async () => {
     mockApi({ ...COMMANDS, "POST /chat/messages": ok(answers.replay) })
     renderApp("#/tasks")
     await screen.findByText("Pay the electricity bill")
     fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
-    expect(await screen.findByText("Done.")).toBeInTheDocument()
+    expect(await screen.findByText("Marked as done.")).toBeInTheDocument()
   })
 
   test("a command is never retried by the app: a network failure shows Retry, which resends the same client_id", async () => {
@@ -144,7 +160,7 @@ describe("with the commands route on", () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(posts(calls)).toHaveLength(1) // no hidden retry
     fireEvent.click(retry)
-    expect(await screen.findByText("Done: Pay the electricity bill.")).toBeInTheDocument()
+    expect(await screen.findByText("Marked as done.")).toBeInTheDocument()
     const ids = posts(calls).map((c) => (c.body as { client_id: string }).client_id)
     expect(ids).toHaveLength(2)
     expect(ids[0]).toBe(ids[1])
@@ -173,7 +189,7 @@ describe("with the commands route on", () => {
     const count = (path: string) => calls.filter((c) => c.method === "GET" && c.path === path).length
     const before = ["/tasks", "/today", "/me"].map(count)
     fireEvent.click(within(rowOf("Pay the electricity bill")).getByRole("button", { name: "Done" }))
-    await screen.findByText("Done: Pay the electricity bill.")
+    await screen.findByText("Marked as done.")
     await waitFor(() => {
       const after = ["/tasks", "/today", "/me"].map(count)
       after.forEach((n, i) => expect(n).toBeGreaterThan(before[i] as number))

@@ -185,7 +185,8 @@ describe("untrusted text in the AD-38 screens", () => {
   test("a hostile line from the router is a toast of literal text", async () => {
     mockApi({
       ...withFeatures(["chat", "commands"]),
-      "POST /chat/messages": ok({ ...answers.command, reply: hostile }),
+      // A command that ran shows the app's own sentence; a refusal shows the router's line.
+      "POST /chat/messages": ok({ ...answers.refused, reply: hostile }),
     })
     const { container } = renderApp("#/tasks")
     fireEvent.click((await screen.findAllByRole("button", { name: "Done" }))[0] as HTMLElement)
