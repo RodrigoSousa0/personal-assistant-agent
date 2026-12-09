@@ -55,6 +55,7 @@ from pa.appserver.chat import ChatDeps, InterfaceConnection, InterfaceState
 from pa.appserver.codes import AnsweredRecords, AppCodes
 from pa.appserver.confirm import ConfirmDeps
 from pa.appserver.views import ViewDeps
+from pa.channel.api_commands import CommandRunner
 from pa.channel.held_changes import ConfirmationDesk
 from pa.channel.interface_approvals import InterfaceApprovals
 from pa.channel.notifications import deliver_due_reminders
@@ -1827,6 +1828,18 @@ def app_parts(world: World, *, wait_s: float = 0.3) -> AppParts:
         queue_window=timedelta(minutes=10),
         stale_after=timedelta(minutes=10),
         expired_after=timedelta(days=1),
+        # The runtime's command runner over the same desk, so the app's task buttons (Track
+        # this, Not needed, done) run for real here as they do under `john run`.
+        commands=CommandRunner(
+            store,
+            OWNER,
+            clock,
+            RuntimeMode.FIXTURE,
+            desk=desk,
+            conversation=None,
+            connection=lambda: None,
+            owner_entity=lambda: None,
+        ),
     )
     confirm = ConfirmDeps(
         desk=desk,
